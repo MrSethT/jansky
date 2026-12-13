@@ -5,7 +5,7 @@
     python beepo_test.py selftest       Beepo says "Hey Beepo" into the wake word detector (no mic)
     python beepo_test.py listen         say "Hey Beepo" into the mic; Beepo answers
 
-Pick devices with SPEAKER=... and MIC=... (ALSA names, e.g. plughw:CARD=UACDemoV10,DEV=0). Both default to "default".
+Pick devices with SPEAKER=... and MIC=... (ALSA names, e.g. plughw:CARD=UACDemoV10,DEV=0). Default: the speaker and mic by card name.
 """
 import os
 import subprocess
@@ -23,9 +23,9 @@ from scipy.signal import resample_poly
 MODELS = Path(os.environ.get("MODELS", Path.home() / "jansky-v2" / "models"))
 KWS_DIR = MODELS / "kws" / "sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01"
 VOICE = os.environ.get("VOICE", "bm_fable")
-# Sound goes through aplay/arecord. "default" lets the desktop's sound system (PipeWire) pick the device.
-SPEAKER = os.environ.get("SPEAKER", "default")
-MIC = os.environ.get("MIC", "default")
+# Sound goes through aplay/arecord, straight to the speaker and mic by card name.
+SPEAKER = os.environ.get("SPEAKER", "plughw:CARD=UACDemoV10,DEV=0")
+MIC = os.environ.get("MIC", "plughw:CARD=Device,DEV=0")
 # Spellings of "Hey Beepo" the detector listens for. Not the bare name: "beepo" is too common a word.
 PHRASES = ["HEY BEEPO", "HI BEEPO", "HEY BEEP O", "HEY BEPO", "HEY BIPO", "HEY BEEPOH", "HEY BEE PO", "HEY BEEP POE", "HEY BEEPOE", "HAY BEEPO"]
 BOOST, THRESHOLD = 2.0, 0.1

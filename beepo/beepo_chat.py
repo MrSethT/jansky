@@ -55,10 +55,12 @@ VOICE = os.environ.get("VOICE", "bm_fable")
 BARGE_IN = os.environ.get("BARGE_IN", "0") == "1"
 BARGE_S = float(os.environ.get("BARGE_S", "0.5"))          # this much of your speech stops Beepo
 BARGE_VAD = float(os.environ.get("BARGE_VAD", "0.7"))      # stricter than normal listening, to ignore echo
-SPEAKER = os.environ.get("SPEAKER", "beepo_speaker" if BARGE_IN else "default")
-MIC = os.environ.get("MIC", "beepo_mic" if BARGE_IN else "default")
+# Devices by card name (not number, not "default"), so nothing else on the Pi can redirect them.
+SPEAKER_CARD = os.environ.get("SPEAKER_CARD", "UACDemoV10")
+MIC_CARD = os.environ.get("MIC_CARD", "Device")
+SPEAKER = os.environ.get("SPEAKER", "beepo_speaker" if BARGE_IN else f"plughw:CARD={SPEAKER_CARD},DEV=0")
+MIC = os.environ.get("MIC", "beepo_mic" if BARGE_IN else f"plughw:CARD={MIC_CARD},DEV=0")
 CHILD = os.environ.get("CHILD", "Parker")
-SPEAKER_CARD = os.environ.get("SPEAKER_CARD", "UACDemoV10")  # by name: card numbers change after reboots
 VOLUME = int(os.environ.get("VOLUME", "90"))  # percent; some USB speakers reset themselves when set too loud
 
 # Wake word, two ways. 1) A keyword spotter listening for these spellings. 2) A backup for voices it misses
@@ -703,7 +705,7 @@ def wake_train(count=6):
 def wake_tune():
     """Live view for tuning the wake word: mic level, and what Beepo hears. Nothing is spoken."""
     ears, mic = Ears(), Mic()
-    card = re.sub(r".*CARD=([^,]+).*", r"\1", MIC) if "CARD=" in MIC else "Device"
+    card = MIC_CARD
     out = subprocess.run(["amixer", "-c", card], capture_output=True, text=True).stdout
     levels = re.findall(r"Simple mixer control '([^']+)'.*?Capture.*?\[(\d+%)\]", out, re.S)
     print(f"Mic card '{card}' capture level: " + (", ".join(f"{c} {v}" for c, v in levels) or "unknown"))

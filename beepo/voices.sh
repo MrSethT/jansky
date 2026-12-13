@@ -17,6 +17,6 @@ for i, v in enumerate(voices, 1):
     pad = np.zeros(int(0.25 * r), dtype=np.float32)
     with tempfile.NamedTemporaryFile(suffix=".wav") as f:
         sf.write(f.name, np.concatenate([pad, a, pad]), r, subtype="PCM_16")
-        subprocess.run(["aplay", "-q", "-D", "default", f.name])
+        subprocess.run(["aplay", "-q", "-D", "plughw:CARD=UACDemoV10,DEV=0", f.name])
     time.sleep(0.5)
 PYEOF
