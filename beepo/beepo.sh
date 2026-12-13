@@ -23,6 +23,16 @@ DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 PY=~/jansky-v2/venv/bin/python
 if [ -f ~/.beepo.env ]; then set -a; . ~/.beepo.env; set +a; fi
 CMD="${1:-${BEEPO_MODE:-chat}}"
+LOG=~/.beepo.log
+
+# The background Beepo also writes everything to ~/.beepo.log, so "~/beepo log" works even where the
+# Pi's system log doesn't keep per-user logs.
+if [ -n "$INVOCATION_ID" ] && [ -z "$BEEPO_LOGGING" ]; then
+  export BEEPO_LOGGING=1 PYTHONUNBUFFERED=1
+  [ -f "$LOG" ] && [ "$(stat -c %s "$LOG")" -gt 5000000 ] && mv -f "$LOG" "$LOG.old"
+  echo "===== Beepo started $(date) =====" >> "$LOG"
+  exec > >(tee -a "$LOG") 2>&1
+fi
 
 # Only one Beepo can use the mic. If the background one is running, say so instead of failing oddly.
 case "$CMD" in chat|talkover|type|wake-train|wake-tune|voices)
@@ -93,6 +103,13 @@ UNIT
     echo "Watch it:  ~/beepo log     Stop it:  ~/beepo stop     Turn off autostart:  ~/beepo autostart off" ;;
   start)      systemctl --user start beepo && echo "Beepo started in the background. Watch it with: ~/beepo log" ;;
   stop)       systemctl --user stop beepo && echo "Background Beepo stopped." ;;
-  log)        exec journalctl --user -u beepo -f -n 30 -o cat ;;
+  log)
+    if [ -f "$LOG" ]; then
+      echo "(showing $LOG, Ctrl+C to stop watching)"
+      exec tail -n 30 -F "$LOG"
+    fi
+    echo "No Beepo log yet. Restart the background Beepo so it starts one:  ~/beepo stop; ~/beepo start"
+    echo "Its status right now:"
+    systemctl --user --no-pager status beepo 2>&1 | head -15 ;;
   *)          sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//' ;;
 esac
