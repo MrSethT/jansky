@@ -599,19 +599,26 @@ def wake_tune():
     out = subprocess.run(["amixer", "-c", card], capture_output=True, text=True).stdout
     levels = re.findall(r"Simple mixer control '([^']+)'.*?Capture.*?\[(\d+%)\]", out, re.S)
     print(f"Mic card '{card}' capture level: " + (", ".join(f"{c} {v}" for c, v in levels) or "unknown"))
-    print(f"(raise it with: amixer -c {card} sset Mic 80%)")
-    print('Say "Hey Beepo" a few times. Ctrl+C to stop.\n')
+    print(f"(change it with: amixer -c {card} sset Mic 80%)")
+    print('Now call Beepo by name, then wait a second. Ctrl+C to stop.')
+    print("The level line updates in place. 'SPEECH' shows while Beepo thinks someone is talking;")
+    print("after you stop, it writes down what it heard.\n")
     mic.start()
-    peak, n = 0.0, 0
+    peak, n, talking, t0 = 0.0, 0, False, time.time()
     while True:
         f = mic.frame()
         peak, n = max(peak, float(np.abs(f).max())), n + 1
+        said = ears.woke(f)
+        now_talking = ears.idle_vad.is_speech_detected()
+        if now_talking and not talking:
+            t0 = time.time()
+        talking = now_talking
         if n % 15 == 0:  # about twice a second
             db = 20 * np.log10(max(peak, 1e-5))
             bar = "#" * int(max(0, db + 60) / 2)
-            print(f"\r  level {db:6.1f} dB |{bar:<30}|", end="", flush=True)
+            state = f"SPEECH {time.time() - t0:3.0f}s" if talking else "quiet     "
+            print(f"\r  level {db:6.1f} dB |{bar:<30}| {state}", end="", flush=True)
             peak = 0.0
-        said = ears.woke(f)
         if ears.last_heard:
             woke = said is not None
             print(f"\n  heard: {ears.last_heard!r}  ->  {'WAKES BEEPO' if woke else 'no wake'}", flush=True)
