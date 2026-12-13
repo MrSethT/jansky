@@ -558,9 +558,21 @@ def answer(brain, voice, text, cancel=None, wait=True):
                 first = time.time() - t0
             log("Beepo:", sentence)
             voice.say(sentence)
-    except OSError as e:
-        log("brain error:", e)
-        voice.say("Oops, my brain isn't awake yet. Ask a grown-up to check on me.")
+    except OSError as e:  # includes HTTP errors and timeouts
+        detail = ""
+        if hasattr(e, "read"):
+            try:
+                detail = e.read().decode(errors="replace")[:300]
+            except OSError:
+                pass
+        log(f"brain error with {LLM_MODEL}:", e, detail)
+        if "not found" in detail:
+            log(f"  -> the model isn't downloaded. Run: ollama pull {LLM_MODEL}")
+        elif "newer version" in detail or "412" in str(e):
+            log("  -> Ollama is too old for this model. Run: curl -fsSL https://ollama.com/install.sh | sh")
+        elif "timed out" in str(e):
+            log("  -> the model is too slow on this Pi. Try a smaller one in ~/.beepo.env")
+        voice.say("Oops, my brain isn't working right now. Ask a grown-up to check on me.")
     if wait:
         voice.wait()
     log(f"(first words after {first or 0:.1f} s, CPU {cpu_temp():.0f} C)")
