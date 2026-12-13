@@ -21,6 +21,7 @@ speech-to-text models in `~/jansky-v2/models/beepo` (see `beepo-chat-setup.md` i
 | `~/beepo talkover` | Same, but you can talk over Beepo to interrupt it. Run `~/beepo echo-setup` once first. |
 | `~/beepo type` | Type to Beepo instead of talking. |
 | `~/beepo update` | Get the newest Beepo. |
+| `~/beepo wake-tune` | Shows the mic level and what Beepo hears, live, to tune "Hey Beepo". |
 | `~/beepo voices` | Hear every voice. |
 | `~/beepo bible` | Build the King James Bible database. |
 | `~/beepo check` | Check the setup. |

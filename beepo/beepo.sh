@@ -6,6 +6,7 @@
 #   ~/beepo type            type to Beepo instead of talking
 #   ~/beepo update          get the newest Beepo from GitHub
 #   ~/beepo echo-setup      turn on echo cancelling, needed for talk-over
+#   ~/beepo wake-tune       see live what Beepo hears, to tune "Hey Beepo" (nothing is spoken)
 #   ~/beepo voices          hear all the voices
 #   ~/beepo bible           (re)build the King James Bible database
 #   ~/beepo check           check the setup
@@ -17,11 +18,12 @@ case "${1:-chat}" in
   chat)       exec "$PY" "$DIR/beepo_chat.py" ;;
   talkover)   BARGE_IN=1 exec "$PY" "$DIR/beepo_chat.py" ;;
   type)       exec "$PY" "$DIR/beepo_chat.py" --type ;;
+  wake-tune)  exec "$PY" "$DIR/beepo_chat.py" --wake-tune ;;
   update)     git -C "$DIR/.." pull --ff-only && echo "Beepo is up to date: $(git -C "$DIR/.." log -1 --format='%h %s')" ;;
   echo-setup) exec bash "$DIR/echo-cancel-setup.sh" ;;
   voices)     exec bash "$DIR/voices.sh" ;;
   bible)      exec "$PY" "$DIR/beepo_bible.py" build ;;
   check)      exec bash "$DIR/check.sh" ;;
   volumes)    exec bash "$DIR/volumes.sh" ;;
-  *)          sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *)          sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//' ;;
 esac

@@ -9,11 +9,13 @@ Brain: any Ollama-style chat server. Today: Ollama on the CPU. With the AI HAT+ 
 Voice: Kokoro on the CPU, played with aplay.
 
 Talk-over: BARGE_IN=1 (needs the echo-cancel setup), BARGE_S, BARGE_VAD.
+Wake word: WAKE_BOOST, WAKE_THRESHOLD, WAKE_STT (1 = speech-to-text backup on). Tune live with --wake-tune.
 Settings (environment variables): LLM_URL, LLM_MODEL, VOICE, SPEAKER, SPEAKER_CARD, VOLUME, MIC, PAUSE, VAD, STT (base or tiny), CHILD, AGE.
 Personality: edit ~/beepo_persona.txt (if it exists, it replaces the built-in one).
 """
 import collections
 import datetime
+import difflib
 import json
 import os
 import queue
@@ -57,10 +59,18 @@ CHILD = os.environ.get("CHILD", "Parker")
 SPEAKER_CARD = os.environ.get("SPEAKER_CARD", "UACDemoV10")  # by name: card numbers change after reboots
 VOLUME = int(os.environ.get("VOLUME", "90"))  # percent; some USB speakers reset themselves when set too loud
 
+# Wake word, two ways. 1) A keyword spotter listening for these spellings. 2) A backup for voices it misses
+# (kids' voices especially): any short bit of speech is turned into text and checked for "Beepo".
 PHRASES = ["HEY BEEPO", "HI BEEPO", "HEY BEEP O", "HEY BEPO", "HEY BIPO", "HEY BEEPOH", "HEY BEE PO",
-           "HEY BEEP POE", "HEY BEEPOE", "HAY BEEPO"]
-NAMES = ["BEEPO", "BEEP O", "BEE PO", "BEEPOE"]
-WAKE = ((PHRASES, 2.0, 0.1), (NAMES, 1.5, 0.25))  # (spellings, boost, threshold)
+           "HEY BEEP POE", "HEY BEEPOE", "HAY BEEPO", "HEY BEEP OH", "HEY BEE POH", "HEY BIPPO", "HEY BEPPO",
+           "HEY BEAPO", "HEY BEEBO", "HEY PEEPO", "HEY BEPOE", "OK BEEPO", "HELLO BEEPO"]
+NAMES = ["BEEPO", "BEEPOE", "BIPPO", "BEPPO", "BEAPO"]  # no split spellings: "be polite" would wake it
+WAKE_BOOST = float(os.environ.get("WAKE_BOOST", "3.0"))   # higher = easier to wake
+WAKE_THRESHOLD = float(os.environ.get("WAKE_THRESHOLD", "0.05"))  # lower = easier to wake
+WAKE = ((PHRASES, WAKE_BOOST, WAKE_THRESHOLD), (NAMES, WAKE_BOOST - 0.5, WAKE_THRESHOLD * 2))
+WAKE_STT = os.environ.get("WAKE_STT", "1") == "1"  # the speech-to-text backup
+WAKE_TEXT = re.compile(r"^\W*(?:(?:hey|hi|hay|hello|ok|okay|a|and|eh)\W+)?"
+                       r"(b|p)(ee|e|i|ea|ie|y)\W?(p|b)+\W?(o|oh|oe|ow|a|er|ah)\b\W*", re.I)
 
 # Listening. Kids pause mid-sentence, so Beepo waits this long in silence before deciding you've finished.
 PAUSE_S = float(os.environ.get("PAUSE", "1.4"))
@@ -202,23 +212,50 @@ class Ears:
         bcfg.sample_rate = RATE
         self.barge_vad = sherpa_onnx.VoiceActivityDetector(bcfg, buffer_size_in_seconds=30)
 
+        icfg = sherpa_onnx.VadModelConfig()  # finds short phrases while waiting, for the wake word backup
+        icfg.silero_vad.model = str(BEEPO / "silero_vad.onnx")
+        icfg.silero_vad.threshold = VAD_THRESHOLD
+        icfg.silero_vad.min_silence_duration = 0.5
+        icfg.silero_vad.min_speech_duration = 0.3
+        icfg.silero_vad.max_speech_duration = 8
+        icfg.sample_rate = RATE
+        self.idle_vad = sherpa_onnx.VoiceActivityDetector(icfg, buffer_size_in_seconds=30)
+        self.last_heard = ""
+
         self.stt = sherpa_onnx.OfflineRecognizer.from_moonshine(
             preprocessor=str(STT_DIR / "preprocess.onnx"), encoder=str(STT_DIR / "encode.int8.onnx"),
             uncached_decoder=str(STT_DIR / "uncached_decode.int8.onnx"),
             cached_decoder=str(STT_DIR / "cached_decode.int8.onnx"),
             tokens=str(STT_DIR / "tokens.txt"), num_threads=2)
 
-    def woke(self, frame):
+    def woke(self, frame, backup=WAKE_STT):
+        """None if not woken. Otherwise whatever was said after "Beepo" in the same breath ("" if nothing),
+        so "Beepo, what's a comet?" is answered straight away."""
         self.kws_stream.accept_waveform(RATE, frame)
         while self.kws.is_ready(self.kws_stream):
             self.kws.decode_stream(self.kws_stream)
-            if self.kws.get_result(self.kws_stream):
-                self.kws.reset_stream(self.kws_stream)
-                return True
-        return False
+            hit = self.kws.get_result(self.kws_stream)
+            if hit:
+                self.reset_wake()
+                self.last_heard = f"(keyword {hit})"
+                return ""
+        if not backup:
+            return None
+        self.idle_vad.accept_waveform(frame)
+        while not self.idle_vad.empty():
+            audio = np.array(self.idle_vad.front.samples, dtype=np.float32)
+            self.idle_vad.pop()
+            text = self.transcribe(audio)
+            self.last_heard = text
+            rest = wake_text(text)
+            if rest is not None:
+                self.reset_wake()
+                return rest
+        return None
 
     def reset_wake(self):
         self.kws.reset_stream(self.kws_stream)
+        self.idle_vad.reset()
 
     def barged(self, frame):
         """True once someone has talked over Beepo for BARGE_S seconds."""
@@ -253,6 +290,34 @@ class Ears:
         s.accept_waveform(RATE, audio)
         self.stt.decode_stream(s)
         return s.result.text.strip()
+
+
+# How speech-to-text tends to spell "Beepo", especially in a kid's voice.
+SOUNDS_LIKE = {"beepo", "bipo", "bepo", "beppo", "bippo", "bebo", "beebo", "peepo", "pepo", "depot", "beep",
+               "beeper", "bebop", "bee", "b", "people", "beeple", "bpo", "vipo", "deepo", "teepo"}
+
+
+def wake_text(text):
+    """None if this isn't someone calling Beepo. Otherwise what they said after the name ("" if nothing)."""
+    words = re.findall(r"[a-z']+", text.lower())
+    if words and words[0] in ("hey", "hi", "hay", "hello", "ok", "okay", "a", "eh"):
+        greet, words = True, words[1:]
+    else:
+        greet = False
+    if not words:
+        return None
+    first = words[0]
+    rest = " ".join(words[1:])
+    named = (WAKE_TEXT.match(text) is not None or first in SOUNDS_LIKE
+             or difflib.SequenceMatcher(None, first, "beepo").ratio() >= (0.6 if greet else 0.8))
+    # Common words ("people", "bee", "b") only count as the name right after "hey", or said on their own.
+    if first in ("people", "bee", "b", "beep", "depot", "bebop", "beeper") and not (greet or len(words) == 1):
+        named = False
+    if first == "people" and len(words) > 1 and not greet:
+        named = False
+    if not named:
+        return None
+    return rest if len(words) > 3 else ""  # a short tail is probably cut off: just listen instead
 
 
 # ---------- brain ----------
@@ -459,20 +524,25 @@ def talk_over(ears, brain, voice):
     mic.drain()
     log('Ready (talk-over on). Say "Hey Beepo".')
     while True:
-        if not ears.woke(mic.frame()):
+        said = ears.woke(mic.frame())
+        if said is None:
             continue
-        log("(woke up)")
-        voice.tone(True)
-        voice.wait()
-        mic.drain()
+        log("(woke up)", said)
+        if not said:
+            voice.tone(True)
+            voice.wait()
+            mic.drain()
         wait_s, lead_in = WAIT_FOR_SPEECH_S, []
         while True:
-            audio = ears.utterance(frames(lead_in), wait_s)
-            if audio is None:
-                voice.tone(False)
-                voice.wait()
-                break
-            text = ears.transcribe(audio)
+            if said:
+                text, said = said, None
+            else:
+                audio = ears.utterance(frames(lead_in), wait_s)
+                if audio is None:
+                    voice.tone(False)
+                    voice.wait()
+                    break
+                text = ears.transcribe(audio)
             log(f"{CHILD}:", text or "(couldn't make it out)")
             if re.search(r"\b(bye|goodbye|good night|that's all)\b", text or "", re.I):
                 voice.say(f"Okay! Bye {CHILD}!")
@@ -497,7 +567,7 @@ def talk_over(ears, brain, voice):
                 if f is None:
                     continue
                 recent.append(f)
-                if ears.barged(f) or ears.woke(f):
+                if ears.barged(f) or ears.woke(f, backup=False) is not None:
                     cancel.set()
                     voice.stop()
                     interrupted = True
@@ -512,7 +582,35 @@ def talk_over(ears, brain, voice):
         log('Ready (talk-over on). Say "Hey Beepo".')
 
 
+def wake_tune():
+    """Live view for tuning the wake word: mic level, and what Beepo hears. Nothing is spoken."""
+    ears, mic = Ears(), Mic()
+    card = re.sub(r".*CARD=([^,]+).*", r"\1", MIC) if "CARD=" in MIC else "Device"
+    out = subprocess.run(["amixer", "-c", card], capture_output=True, text=True).stdout
+    levels = re.findall(r"Simple mixer control '([^']+)'.*?Capture.*?\[(\d+%)\]", out, re.S)
+    print(f"Mic card '{card}' capture level: " + (", ".join(f"{c} {v}" for c, v in levels) or "unknown"))
+    print(f"(raise it with: amixer -c {card} sset Mic 80%)")
+    print('Say "Hey Beepo" a few times. Ctrl+C to stop.\n')
+    mic.start()
+    peak, n = 0.0, 0
+    while True:
+        f = mic.frame()
+        peak, n = max(peak, float(np.abs(f).max())), n + 1
+        if n % 15 == 0:  # about twice a second
+            db = 20 * np.log10(max(peak, 1e-5))
+            bar = "#" * int(max(0, db + 60) / 2)
+            print(f"\r  level {db:6.1f} dB |{bar:<30}|", end="", flush=True)
+            peak = 0.0
+        said = ears.woke(f)
+        if ears.last_heard:
+            woke = said is not None
+            print(f"\n  heard: {ears.last_heard!r}  ->  {'WAKES BEEPO' if woke else 'no wake'}", flush=True)
+            ears.last_heard = ""
+
+
 def main():
+    if "--wake-tune" in sys.argv:
+        return wake_tune()
     log(f"Loading (brain {LLM_MODEL} at {LLM_URL}, voice {VOICE})...")
     max_volume()
     voice, brain = Voice(), Brain()
@@ -532,22 +630,27 @@ def main():
     mic.start()
     log('Ready. Say "Hey Beepo".')
     while True:
-        if not ears.woke(mic.frame()):
+        said = ears.woke(mic.frame())
+        if said is None:
             continue
-        log("(woke up)")
+        log("(woke up)", said)
         mic.stop()
-        voice.tone(True)
-        voice.wait()
+        if not said:
+            voice.tone(True)
+            voice.wait()
         wait_s = WAIT_FOR_SPEECH_S
         while True:  # a conversation: keep going until nobody talks for a while
-            mic.start()
-            audio = ears.utterance(frames(), wait_s)
-            mic.stop()
-            if audio is None:
-                voice.tone(False)
-                voice.wait()
-                break
-            text = ears.transcribe(audio)
+            if said:
+                text, said = said, None
+            else:
+                mic.start()
+                audio = ears.utterance(frames(), wait_s)
+                mic.stop()
+                if audio is None:
+                    voice.tone(False)
+                    voice.wait()
+                    break
+                text = ears.transcribe(audio)
             log(f"{CHILD}:", text or "(couldn't make it out)")
             if not text:
                 voice.say("Sorry, I didn't catch that. Can you say it again?")
