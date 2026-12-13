@@ -34,6 +34,8 @@ import sherpa_onnx
 import soundfile as sf
 from kokoro_onnx import Kokoro
 
+import beepo_voicematch
+
 try:  # the King James Bible on the Pi (beepo_bible.py), if it's set up
     import beepo_bible
     BIBLE = beepo_bible.Bible() if beepo_bible.DB.exists() else None
@@ -63,7 +65,7 @@ VOLUME = int(os.environ.get("VOLUME", "90"))  # percent; some USB speakers reset
 # (kids' voices especially): any short bit of speech is turned into text and checked for "Beepo".
 PHRASES = ["HEY BEEPO", "HI BEEPO", "HEY BEEP O", "HEY BEPO", "HEY BIPO", "HEY BEEPOH", "HEY BEE PO",
            "HEY BEEP POE", "HEY BEEPOE", "HAY BEEPO", "HEY BEEP OH", "HEY BEE POH", "HEY BIPPO", "HEY BEPPO",
-           "HEY BEAPO", "HEY BEEBO", "HEY PEEPO", "HEY BEPOE", "OK BEEPO", "HELLO BEEPO"]
+           "HEY BEAPO", "HEY BEEBO", "HEY BEPOE", "OK BEEPO", "HELLO BEEPO"]
 NAMES = ["BEEPO", "BEEPOE", "BIPPO", "BEPPO", "BEAPO"]  # no split spellings: "be polite" would wake it
 WAKE_BOOST = float(os.environ.get("WAKE_BOOST", "3.0"))   # higher = easier to wake
 WAKE_THRESHOLD = float(os.environ.get("WAKE_THRESHOLD", "0.05"))  # lower = easier to wake
@@ -221,6 +223,7 @@ class Ears:
         icfg.sample_rate = RATE
         self.idle_vad = sherpa_onnx.VoiceActivityDetector(icfg, buffer_size_in_seconds=30)
         self.last_heard = ""
+        self.voice = beepo_voicematch.VoiceMatch()  # Parker's own "Hey Beepo" examples (~/beepo wake-train)
 
         self.stt = sherpa_onnx.OfflineRecognizer.from_moonshine(
             preprocessor=str(STT_DIR / "preprocess.onnx"), encoder=str(STT_DIR / "encode.int8.onnx"),
@@ -247,7 +250,14 @@ class Ears:
             self.idle_vad.pop()
             text = self.transcribe(audio)
             self.last_heard = text
-            rest = wake_text(text)
+            if self.voice.ready:  # sounds like one of the recorded "Hey Beepo"s?
+                score = self.voice.score(audio)
+                self.last_heard += f"   [sounds like the recordings: {score:.2f}, wakes at {self.voice.threshold:.2f} or less]"
+                if score <= self.voice.threshold:
+                    self.reset_wake()
+                    words = text.split()
+                    return " ".join(words[2:]) if len(words) >= 5 else ""
+            rest = wake_text(text, strict=self.voice.ready)
             if rest is not None:
                 self.reset_wake()
                 return rest
@@ -302,7 +312,7 @@ GREETINGS = ("hey", "hi", "hay", "hello", "ok", "okay", "a", "eh", "yo")
 COMMON = ("people", "bee", "b", "bb", "beep", "depot", "bebop", "beeper", "baby", "bebe", "bibi")
 
 
-def wake_text(text):
+def wake_text(text, strict=False):
     """None if this isn't someone calling Beepo. Otherwise what they said after the name ("" if nothing)."""
     words = []
     for w in re.findall(r"[a-z']+", text.lower()):
@@ -313,13 +323,15 @@ def wake_text(text):
     # "Hey Beepo" can come after a word or two ("um, hey Beepo", "okay so hey Beepo")
     for i in range(min(3, len(words))):
         if words[i] in GREETINGS and i + 1 < len(words) and (i == 0 or words[i] != "a"):
-            rest = _named(words[i + 1], words[i + 2:], greet=True)
+            rest = _named(words[i + 1], words[i + 2:], greet=True, strict=strict)
             if rest is not None:
                 return rest
-    return _named(words[0], words[1:], greet=False) if words else None
+    return _named(words[0], words[1:], greet=False, strict=strict) if words else None
 
 
-def _named(first, after, greet):
+def _named(first, after, greet, strict=False):
+    if strict and first in COMMON:  # recordings of Parker exist: let them judge the sound-alikes
+        return None
     named = (WAKE_TEXT.match(first) is not None or first in SOUNDS_LIKE
              or difflib.SequenceMatcher(None, first, "beepo").ratio() >= (0.6 if greet else 0.8))
     # Common words only count as the name right after "hey", or said on their own.
@@ -592,6 +604,44 @@ def talk_over(ears, brain, voice):
         log('Ready (talk-over on). Say "Hey Beepo".')
 
 
+def wake_train(count=6):
+    """Record someone saying "Hey Beepo" a few times, so Beepo knows how they say it."""
+    ears, mic = Ears(), Mic()
+    folder = beepo_voicematch.SAMPLES
+    old = list(folder.glob("*.wav"))
+    if old and "--add" not in sys.argv:
+        for f in old:
+            f.unlink()
+        print(f"(cleared {len(old)} old recordings; use --add to keep them)")
+    print(f'Recording {count} examples of "Hey Beepo". Say it the normal way, one at a time.')
+    print("Sit where you usually talk to Beepo. Ctrl+C to stop.\n")
+    mic.start()
+    done = len(list(folder.glob("*.wav")))
+    while done < count + (len(old) if "--add" in sys.argv else 0):
+        print(f"  {done + 1}: say \"Hey Beepo\" now...", end=" ", flush=True)
+        ears.reset_wake()
+        while True:
+            ears.idle_vad.accept_waveform(mic.frame())
+            if not ears.idle_vad.empty():
+                audio = np.array(ears.idle_vad.front.samples, dtype=np.float32)
+                ears.idle_vad.pop()
+                break
+        secs = len(audio) / RATE
+        if not 0.4 <= secs <= 3.0:
+            print(f"that was {secs:.1f} s, which doesn't sound like \"Hey Beepo\". Again.")
+            continue
+        beepo_voicematch.write_wav(folder / f"sample_{int(time.time() * 1000)}.wav", audio)
+        done += 1
+        print(f"got it ({secs:.1f} s, heard as {ears.transcribe(audio)!r})")
+        time.sleep(0.5)
+    mic.stop()
+    match = beepo_voicematch.VoiceMatch()
+    nearest = match.calibrate()
+    print(f"\nDone. The examples are {min(nearest):.2f} to {max(nearest):.2f} apart; Beepo wakes at "
+          f"{match.threshold:.2f} or less.")
+    print("Now try it:  ~/beepo wake-tune")
+
+
 def wake_tune():
     """Live view for tuning the wake word: mic level, and what Beepo hears. Nothing is spoken."""
     ears, mic = Ears(), Mic()
@@ -626,6 +676,8 @@ def wake_tune():
 
 
 def main():
+    if "--wake-train" in sys.argv:
+        return wake_train()
     if "--wake-tune" in sys.argv:
         return wake_tune()
     log(f"Loading (brain {LLM_MODEL} at {LLM_URL}, voice {VOICE})...")

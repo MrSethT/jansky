@@ -21,6 +21,7 @@ speech-to-text models in `~/jansky-v2/models/beepo` (see `beepo-chat-setup.md` i
 | `~/beepo talkover` | Same, but you can talk over Beepo to interrupt it. Run `~/beepo echo-setup` once first. |
 | `~/beepo type` | Type to Beepo instead of talking. |
 | `~/beepo update` | Get the newest Beepo. |
+| `~/beepo wake-train` | Record Parker saying "Hey Beepo" 6 times, so Beepo recognises how he says it. |
 | `~/beepo wake-tune` | Shows the mic level and what Beepo hears, live, to tune "Hey Beepo". |
 | `~/beepo voices` | Hear every voice. |
 | `~/beepo bible` | Build the King James Bible database. |
@@ -33,6 +34,7 @@ Personality: write your own in `~/beepo_persona.txt` ({child} and {age} get fill
 ## Files
 
 - `beepo_chat.py`: wake word, listening, the brain (Ollama), the voice (Kokoro), talk-over
+- `beepo_voicematch.py`: recognises "Hey Beepo" by its sound, from recorded examples
 - `beepo_bible.py`: the King James Bible on the Pi, quoted word for word
 - `beepo_test.py`: quick voice and wake word tests
 - `echo-cancel-setup.sh`: PipeWire echo cancelling for talk-over
