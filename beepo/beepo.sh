@@ -9,6 +9,8 @@
 #   ~/beepo wake-train      record Parker saying "Hey Beepo" 6 times, so Beepo knows his voice
 #   ~/beepo wake-tune       see live what Beepo hears, to tune "Hey Beepo" (nothing is spoken)
 #   ~/beepo voices          hear all the voices
+#   ~/beepo voice-speed     time how fast each voice engine talks on this Pi
+#   ~/beepo piper           switch to the faster Piper voice (~/beepo piper off to go back to Kokoro)
 #   ~/beepo bible           (re)build the King James Bible database
 #   ~/beepo check           check the setup
 #   ~/beepo volumes         show every volume level
@@ -42,6 +44,23 @@ case "$CMD" in
   echo-setup) exec bash "$DIR/echo-cancel-setup.sh" ;;
   voices)     exec bash "$DIR/voices.sh" ;;
   bible)      exec "$PY" "$DIR/beepo_bible.py" build ;;
+  voice-speed) exec "$PY" "$DIR/voice_speed.py" ;;
+  piper)
+    touch ~/.beepo.env
+    sed -i '/^TTS=/d' ~/.beepo.env
+    if [ "$2" = off ]; then
+      echo "Back to the Kokoro voice ($(grep -s '^VOICE=' ~/.beepo.env || echo bm_fable))."
+    else
+      PV="${PIPER_VOICE:-en_GB-alan-medium}"
+      mkdir -p ~/jansky-v2/models/beepo/piper
+      "$PY" -m pip install -q "piper-tts>=1.3" || exit 1
+      if [ ! -f ~/jansky-v2/models/beepo/piper/"$PV".onnx ]; then
+        (cd ~/jansky-v2/models/beepo/piper && "$PY" -m piper.download_voices "$PV") || exit 1
+      fi
+      echo "TTS=piper" >> ~/.beepo.env
+      echo "Beepo now uses the faster Piper voice $PV. Go back with:  ~/beepo piper off"
+    fi
+    systemctl --user is-active -q beepo 2>/dev/null && systemctl --user restart beepo && echo "(restarted the background Beepo)" ;;
   check)      exec bash "$DIR/check.sh" ;;
   volumes)    exec bash "$DIR/volumes.sh" ;;
   autostart)
@@ -75,5 +94,5 @@ UNIT
   start)      systemctl --user start beepo && echo "Beepo started in the background. Watch it with: ~/beepo log" ;;
   stop)       systemctl --user stop beepo && echo "Background Beepo stopped." ;;
   log)        exec journalctl --user -u beepo -f -n 30 -o cat ;;
-  *)          sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *)          sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//' ;;
 esac

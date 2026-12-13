@@ -6,10 +6,12 @@
 Ears:  "Hey Beepo" wake word (sherpa-onnx) -> Silero VAD -> Moonshine speech-to-text (sherpa-onnx)
 Brain: any Ollama-style chat server. Today: Ollama on the CPU. With the AI HAT+ 2 later: point
        LLM_URL at hailo-ollama (same API, port 8000) and nothing else changes.
-Voice: Kokoro on the CPU, played with aplay.
+Voice: Kokoro on the CPU (or Piper, faster: TTS=piper), played with aplay. Sentences are made while
+       the last one plays; a long first sentence is split at a comma; "Hmm." covers the thinking time.
 
 Talk-over: BARGE_IN=1 (needs the echo-cancel setup), BARGE_S, BARGE_VAD.
 Wake word: WAKE_BOOST, WAKE_THRESHOLD, WAKE_STT (1 = speech-to-text backup on). Tune live with --wake-tune.
+Voice speed: TTS (kokoro or piper), PIPER_VOICE, TTS_SPEED, FILLER (0 = no "Hmm."), DEBUG_TTS=1 shows timings.
 Settings (environment variables): LLM_URL, LLM_MODEL, VOICE, SPEAKER, SPEAKER_CARD, VOLUME, MIC, PAUSE, VAD, STT (base or tiny), CHILD, AGE.
 Personality: edit ~/beepo_persona.txt (if it exists, it replaces the built-in one).
 """
@@ -50,6 +52,12 @@ STT_DIR = BEEPO / f"sherpa-onnx-moonshine-{os.environ.get('STT', 'base')}-en-int
 LLM_URL = os.environ.get("LLM_URL", "http://localhost:11434")
 LLM_MODEL = os.environ.get("LLM_MODEL", "gemma3:1b")
 VOICE = os.environ.get("VOICE", "bm_fable")
+TTS = os.environ.get("TTS", "kokoro")                       # kokoro (nicest) or piper (much faster; run ~/beepo piper once)
+PIPER_VOICE = os.environ.get("PIPER_VOICE", "en_GB-alan-medium")
+TTS_SPEED = float(os.environ.get("TTS_SPEED", "1.0"))       # 1.1 = talks a bit faster, and is made a bit faster
+FILLER = os.environ.get("FILLER", "1") == "1"               # say "Hmm." straight away while the brain thinks
+FILLERS = ["Hmm.", "Ooh.", "Let me think.", "Okay!", "Hmm, good one."]
+DEBUG_TTS = os.environ.get("DEBUG_TTS", "0") == "1"
 # Talk-over: Beepo keeps listening while it talks, and stops when you talk. Needs the echo-cancelled
 # speaker and mic from PipeWire (see the setup file), so Beepo doesn't hear itself.
 BARGE_IN = os.environ.get("BARGE_IN", "0") == "1"
@@ -499,62 +507,147 @@ def quick_answer(text):
 
 # ---------- voice ----------
 
+def first_bit(text):
+    """Split a long first sentence at a comma, so Beepo can start talking sooner."""
+    if len(text) < 60:
+        return [text]
+    m = re.search(r"[,;:]\s", text[15:55])
+    if not m:
+        return [text]
+    cut = 15 + m.end()
+    return [text[:cut].strip(), text[cut:].strip()]
+
+
 class Voice:
+    """Three jobs run at once: the brain writes sentences, this turns them into sound, and a player plays them.
+    So the next sentence is being made while the last one is still playing."""
+
     def __init__(self):
-        self.k = Kokoro(str(MODELS / "kokoro-v1.0.int8.onnx"), str(MODELS / "voices-v1.0.bin"))
-        self.q = queue.Queue()
+        self.engine = TTS
+        if TTS == "piper":
+            self._load_piper()
+        if self.engine == "kokoro":
+            self.k = Kokoro(str(MODELS / "kokoro-v1.0.int8.onnx"), str(MODELS / "voices-v1.0.bin"))
+        self.texts = queue.Queue()  # sentences waiting to be turned into sound
+        self.q = queue.Queue()      # sound waiting to be played
         self.gen, self.proc = 0, None  # gen goes up on stop(), so queued sentences are dropped
+        self.cache = {}
+        self.starts = collections.deque(maxlen=50)  # when each bit of speech began playing
+        self.rate = self.piper.config.sample_rate if self.engine == "piper" else 24000
+        self.fillers = [self.synth(f) for f in FILLERS] if FILLER else []
+        threading.Thread(target=self._synth_loop, daemon=True).start()
         threading.Thread(target=self._play_loop, daemon=True).start()
 
-    def synth(self, text):
-        audio, rate = self.k.create(text, voice=VOICE, speed=1.0, lang="en-gb" if VOICE.startswith("b") else "en-us")
-        return audio, rate
+    def _load_piper(self):
+        try:
+            try:
+                from piper_tts import PiperVoice, SynthesisConfig
+            except ImportError:
+                from piper import PiperVoice, SynthesisConfig
+            path = BEEPO / "piper" / f"{PIPER_VOICE}.onnx"
+            self.piper = PiperVoice.load(str(path))
+            self.piper_cfg = SynthesisConfig(length_scale=1.0 / TTS_SPEED)
+        except Exception as e:  # missing package or voice: fall back to Kokoro, never go silent
+            log(f"(Piper voice not ready: {e}. Using Kokoro. Run: ~/beepo piper)")
+            self.engine = "kokoro"
 
-    def say(self, text):
-        """Queue a sentence. Synthesis happens here, playback in the background."""
+    def synth(self, text):
+        if text in self.cache:
+            return self.cache[text]
+        if self.engine == "piper":
+            chunks = list(self.piper.synthesize(text, syn_config=self.piper_cfg))
+            if not chunks:
+                return np.zeros(1, dtype=np.float32), 22050
+            out = np.concatenate([c.audio_float_array for c in chunks]).astype(np.float32), chunks[0].sample_rate
+        else:
+            out = self.k.create(text, voice=VOICE, speed=TTS_SPEED, lang="en-gb" if VOICE.startswith("b") else "en-us")
+        if len(text) <= 80:  # short things Beepo says again and again
+            if len(self.cache) > 300:
+                self.cache.clear()
+            self.cache[text] = out
+        return out
+
+    def say(self, text, quick_start=False):
+        """Queue a sentence. It's turned into sound and played in the background."""
         if text:
-            self.q.put(self.synth(text))
+            for part in (first_bit(text) if quick_start else [text]):
+                self.texts.put((self.gen, part))
+
+    def filler(self):
+        """A quick "Hmm." while the brain thinks, so there's no silent wait."""
+        if self.fillers and not self.busy():
+            self.q.put(self.fillers[int(time.time() * 1000) % len(self.fillers)])
 
     def tone(self, rising=True):
-        t = np.arange(int(0.08 * 24000)) / 24000
+        rate = self.rate
+        t = np.arange(int(0.08 * rate)) / rate
         notes = (660, 990) if rising else (660, 440)
-        self.q.put((np.concatenate([0.3 * np.sin(2 * np.pi * f * t) * np.hanning(len(t)) for f in notes]), 24000))
+        self.q.put((np.concatenate([0.3 * np.sin(2 * np.pi * f * t) * np.hanning(len(t)) for f in notes]), rate))
 
     def wait(self):
+        self.texts.join()
         self.q.join()
 
     def busy(self):
-        return self.q.unfinished_tasks > 0
+        return self.texts.unfinished_tasks > 0 or self.q.unfinished_tasks > 0
 
     def stop(self):
         """Stop talking now: drop what's queued and cut the sentence that's playing."""
         self.gen += 1
-        while True:
-            try:
-                self.q.get_nowait()
-                self.q.task_done()
-            except queue.Empty:
-                break
+        for q in (self.texts, self.q):
+            while True:
+                try:
+                    q.get_nowait()
+                    q.task_done()
+                except queue.Empty:
+                    break
         p = self.proc
         if p and p.poll() is None:
             p.terminate()
 
+    def _synth_loop(self):
+        while True:
+            gen, text = self.texts.get()
+            try:
+                if gen == self.gen:
+                    t0 = time.time()
+                    audio, rate = self.synth(text)
+                    if DEBUG_TTS:
+                        log(f"  (voice: {time.time() - t0:.2f} s to make {len(audio) / rate:.1f} s of speech)")
+                    if gen == self.gen:
+                        self.q.put((audio, rate))  # before task_done, so busy() never blinks off between them
+            except Exception as e:
+                log("voice error:", e)
+            self.texts.task_done()
+
     def _play_loop(self):
         while True:
             audio, rate = self.q.get()
+            parts, n = [audio], 1
+            while True:  # anything else already made? play it in the same go, without a gap
+                try:
+                    a2, r2 = self.q.get_nowait()
+                except queue.Empty:
+                    break
+                n += 1
+                if r2 != rate:
+                    a2 = np.interp(np.arange(int(len(a2) * rate / r2)) * r2 / rate, np.arange(len(a2)), a2)
+                parts += [np.zeros(int(0.12 * rate), dtype=np.float32), a2.astype(np.float32)]
             gen = self.gen
             pad = np.zeros(int(0.25 * rate), dtype=np.float32)  # small USB speakers clip the edges
             with tempfile.NamedTemporaryFile(suffix=".wav") as f:
-                sf.write(f.name, np.concatenate([pad, audio, pad]), rate, subtype="PCM_16")
+                sf.write(f.name, np.concatenate([pad, *parts, pad]), rate, subtype="PCM_16")
                 cmd = (["pw-play", "--target", SPEAKER, f.name] if BARGE_IN
                        else ["aplay", "-q", "-D", SPEAKER, f.name])
                 if gen == self.gen:
                     self.proc = subprocess.Popen(cmd)
+                    self.starts.append(time.time())
                     try:
                         self.proc.wait(timeout=120)
                     except subprocess.TimeoutExpired:
                         self.proc.kill()
-            self.q.task_done()
+            for _ in range(n):
+                self.q.task_done()
 
 
 # ---------- main ----------
@@ -582,14 +675,15 @@ def answer(brain, voice, text, cancel=None, wait=True):
     verses = found[1] if found else None
     if verses:
         log("(Bible:", verses.replace("\n", " | ")[:200], ")")
+    voice.filler()
     try:
         for sentence in brain.think(text, verses, cancel):
             if cancel is not None and cancel.is_set():
                 return
+            log("Beepo:", sentence)
+            voice.say(sentence, quick_start=first is None)
             if first is None:
                 first = time.time() - t0
-            log("Beepo:", sentence)
-            voice.say(sentence)
     except OSError as e:  # includes HTTP errors and timeouts
         detail = ""
         if hasattr(e, "read"):
@@ -607,7 +701,10 @@ def answer(brain, voice, text, cancel=None, wait=True):
         voice.say("Oops, my brain isn't working right now. Ask a grown-up to check on me.")
     if wait:
         voice.wait()
-    log(f"(first words after {first or 0:.1f} s, CPU {cpu_temp():.0f} C)")
+    spoke = next((t - t0 for t in voice.starts if t >= t0 + 0.05 and t - t0 >= (first or 0)), None)
+    log(f"(brain's first sentence after {first or 0:.1f} s"
+        + (f", Beepo started saying it after {spoke:.1f} s" if spoke and wait else "")
+        + f", CPU {cpu_temp():.0f} C)")
     if cpu_temp() > 80:
         log("WARNING: the Pi is hot. It will slow down. An Active Cooler fixes this.")
 
@@ -770,7 +867,7 @@ def main():
         return wake_train()
     if "--wake-tune" in sys.argv:
         return wake_tune()
-    log(f"Loading (brain {LLM_MODEL} at {LLM_URL}, voice {VOICE})...")
+    log(f"Loading (brain {LLM_MODEL} at {LLM_URL}, voice {PIPER_VOICE if TTS == 'piper' else VOICE})...")
     max_volume()
     voice, brain = Voice(), Brain()
     brain.warm_up()

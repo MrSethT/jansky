@@ -24,6 +24,8 @@ speech-to-text models in `~/jansky-v2/models/beepo` (see `beepo-chat-setup.md` i
 | `~/beepo wake-train` | Record Parker saying "Hey Beepo" 6 times, so Beepo recognises how he says it. |
 | `~/beepo wake-tune` | Shows the mic level and what Beepo hears, live, to tune "Hey Beepo". |
 | `~/beepo voices` | Hear every voice. |
+| `~/beepo voice-speed` | Times how fast each voice engine talks on this Pi, and plays a sample. |
+| `~/beepo piper` | Switch to the faster Piper voice (`~/beepo piper off` goes back to Kokoro). |
 | `~/beepo bible` | Build the King James Bible database. |
 | `~/beepo autostart` | Start Beepo every time the Pi turns on (`~/beepo autostart off` to undo). |
 | `~/beepo start` / `stop` / `log` | Control and watch the background Beepo. |
