@@ -1,0 +1,38 @@
+# Beepo
+
+Parker's robot. Talks, listens and answers on a Raspberry Pi 5, all on the Pi's own processor for now
+(the AI HAT+ 2 can take over the brain later). Built on Jansky, the rest of this repo.
+
+## One-time setup on the Pi
+
+```bash
+cd ~/jansky-v2/app && git fetch origin beepo && git checkout beepo
+ln -sf ~/jansky-v2/app/beepo/beepo.sh ~/beepo
+```
+
+Needs Ollama (`curl -fsSL https://ollama.com/install.sh | sh` then `ollama pull gemma3:1b`) and the
+speech-to-text models in `~/jansky-v2/models/beepo` (see `beepo-chat-setup.md` in the project files).
+
+## Every day
+
+| Command | What it does |
+|---|---|
+| `~/beepo` | Talk to Beepo. Say "Hey Beepo". |
+| `~/beepo talkover` | Same, but you can talk over Beepo to interrupt it. Run `~/beepo echo-setup` once first. |
+| `~/beepo type` | Type to Beepo instead of talking. |
+| `~/beepo update` | Get the newest Beepo. |
+| `~/beepo voices` | Hear every voice. |
+| `~/beepo bible` | Build the King James Bible database. |
+| `~/beepo check` | Check the setup. |
+| `~/beepo volumes` | Show every volume level. |
+
+Settings go in front, e.g. `PAUSE=1.8 ~/beepo`. See the top of `beepo_chat.py` for the list.
+Personality: write your own in `~/beepo_persona.txt` ({child} and {age} get filled in).
+
+## Files
+
+- `beepo_chat.py`: wake word, listening, the brain (Ollama), the voice (Kokoro), talk-over
+- `beepo_bible.py`: the King James Bible on the Pi, quoted word for word
+- `beepo_test.py`: quick voice and wake word tests
+- `echo-cancel-setup.sh`: PipeWire echo cancelling for talk-over
+- `beepo.sh`: the `~/beepo` command

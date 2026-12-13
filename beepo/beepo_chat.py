@@ -1,0 +1,571 @@
+"""Beepo: talk with Beepo, everything on the Pi's CPU (no AI HAT needed).
+
+    python beepo_chat.py            say "Hey Beepo", then talk. Ctrl+C to stop.
+    python beepo_chat.py --type     type to Beepo instead of talking (tests the brain and voice only)
+
+Ears:  "Hey Beepo" wake word (sherpa-onnx) -> Silero VAD -> Moonshine speech-to-text (sherpa-onnx)
+Brain: any Ollama-style chat server. Today: Ollama on the CPU. With the AI HAT+ 2 later: point
+       LLM_URL at hailo-ollama (same API, port 8000) and nothing else changes.
+Voice: Kokoro on the CPU, played with aplay.
+
+Talk-over: BARGE_IN=1 (needs the echo-cancel setup), BARGE_S, BARGE_VAD.
+Settings (environment variables): LLM_URL, LLM_MODEL, VOICE, SPEAKER, SPEAKER_CARD, VOLUME, MIC, PAUSE, VAD, STT (base or tiny), CHILD, AGE.
+Personality: edit ~/beepo_persona.txt (if it exists, it replaces the built-in one).
+"""
+import collections
+import datetime
+import json
+import os
+import queue
+import re
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.request
+from pathlib import Path
+
+import numpy as np
+import sentencepiece as spm
+import sherpa_onnx
+import soundfile as sf
+from kokoro_onnx import Kokoro
+
+try:  # the King James Bible on the Pi (beepo_bible.py), if it's set up
+    import beepo_bible
+    BIBLE = beepo_bible.Bible() if beepo_bible.DB.exists() else None
+except ImportError:
+    BIBLE = None
+
+MODELS = Path(os.environ.get("MODELS", Path.home() / "jansky-v2" / "models"))
+BEEPO = MODELS / "beepo"
+KWS_DIR = MODELS / "kws" / "sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01"
+STT_DIR = BEEPO / f"sherpa-onnx-moonshine-{os.environ.get('STT', 'base')}-en-int8"
+
+LLM_URL = os.environ.get("LLM_URL", "http://localhost:11434")
+LLM_MODEL = os.environ.get("LLM_MODEL", "gemma3:1b")
+VOICE = os.environ.get("VOICE", "bm_fable")
+# Talk-over: Beepo keeps listening while it talks, and stops when you talk. Needs the echo-cancelled
+# speaker and mic from PipeWire (see the setup file), so Beepo doesn't hear itself.
+BARGE_IN = os.environ.get("BARGE_IN", "0") == "1"
+BARGE_S = float(os.environ.get("BARGE_S", "0.5"))          # this much of your speech stops Beepo
+BARGE_VAD = float(os.environ.get("BARGE_VAD", "0.7"))      # stricter than normal listening, to ignore echo
+SPEAKER = os.environ.get("SPEAKER", "beepo_speaker" if BARGE_IN else "default")
+MIC = os.environ.get("MIC", "beepo_mic" if BARGE_IN else "default")
+CHILD = os.environ.get("CHILD", "Parker")
+SPEAKER_CARD = os.environ.get("SPEAKER_CARD", "UACDemoV10")  # by name: card numbers change after reboots
+VOLUME = int(os.environ.get("VOLUME", "90"))  # percent; some USB speakers reset themselves when set too loud
+
+PHRASES = ["HEY BEEPO", "HI BEEPO", "HEY BEEP O", "HEY BEPO", "HEY BIPO", "HEY BEEPOH", "HEY BEE PO",
+           "HEY BEEP POE", "HEY BEEPOE", "HAY BEEPO"]
+NAMES = ["BEEPO", "BEEP O", "BEE PO", "BEEPOE"]
+WAKE = ((PHRASES, 2.0, 0.1), (NAMES, 1.5, 0.25))  # (spellings, boost, threshold)
+
+# Listening. Kids pause mid-sentence, so Beepo waits this long in silence before deciding you've finished.
+PAUSE_S = float(os.environ.get("PAUSE", "1.4"))
+VAD_THRESHOLD = float(os.environ.get("VAD", "0.4"))  # lower hears quieter speech; higher ignores more noise
+MIN_SPEECH_S = 0.3      # shorter sounds (a cough, a click) are ignored
+PREROLL_S = 0.4         # audio kept from just before speech was detected, so the first word isn't clipped
+
+RATE = 16000
+FRAME = 512             # 32 ms, the VAD's window
+WAIT_FOR_SPEECH_S = 6   # after "Hey Beepo", give up if nobody talks
+FOLLOW_UP_S = 6         # after Beepo answers, keep listening this long without the wake word
+MAX_TURNS = 6           # remembered back-and-forths (small models get confused by long chats)
+
+AGE = os.environ.get("AGE", "10")
+PERSONA_FILE = Path.home() / "beepo_persona.txt"  # optional: write your own; {child} and {age} get filled in
+SYSTEM = """You are Beepo, a small robot on tank treads, built by {child}, who is {age} years old.
+You talk out loud, so answer in two to four sentences of natural spoken English. No lists, no emoji, no markdown,
+no actions in asterisks. Talk to {child} like a smart, funny friend, not like a little kid: give real explanations
+with real facts and the proper words, and explain any hard word in a few words. Be curious and a bit cheeky, make
+the odd joke, and sometimes ask {child} a question back. Keep everything suitable for a {age}-year-old.
+For anything dangerous, mature or upsetting, keep it short and suggest talking to a grown-up.
+If you are not sure about a fact, say so instead of guessing. You can talk and listen, but you can't move or see yet,
+so never pretend you can. You have the King James Bible stored inside you,
+and when Bible verses are given to you, quote them exactly."""
+if PERSONA_FILE.exists():
+    SYSTEM = PERSONA_FILE.read_text()
+SYSTEM = SYSTEM.replace("{child}", CHILD).replace("{age}", AGE)
+
+
+def log(*a):
+    print(time.strftime("%H:%M:%S"), *a, flush=True)
+
+
+def cpu_temp():
+    try:
+        return int(Path("/sys/class/thermal/thermal_zone0/temp").read_text()) / 1000
+    except OSError:
+        return 0.0
+
+
+def max_volume():
+    """Speaker to VOLUME percent, every time, because something keeps turning it down."""
+    def run(*cmd):
+        try:
+            return subprocess.run(cmd, capture_output=True, text=True, timeout=5).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            return ""
+    controls = re.findall(r"Simple mixer control '([^']+)'", run("amixer", "-c", SPEAKER_CARD, "scontrols"))
+    for c in controls or ["PCM"]:
+        run("amixer", "-q", "-c", SPEAKER_CARD, "sset", c, f"{VOLUME}%", "unmute")
+    run("wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "0")
+
+
+# ---------- ears ----------
+
+class Mic:
+    """16 kHz mono from arecord. Stopped while Beepo talks, so Beepo doesn't hear itself."""
+
+    def __init__(self):
+        self.p = None
+
+    def start(self):
+        if not self.p:
+            self.p = subprocess.Popen(["arecord", "-q", "-D", MIC, "-f", "S16_LE", "-r", str(RATE), "-c", "1",
+                                       "-t", "raw"], stdout=subprocess.PIPE)
+
+    def stop(self):
+        if self.p:
+            self.p.terminate()
+            self.p.wait()
+            self.p = None
+
+    def frame(self):
+        raw = self.p.stdout.read(FRAME * 2)
+        if len(raw) < FRAME * 2:
+            raise SystemExit(f"The mic stopped. Test it with: arecord -D {MIC} -d 3 /tmp/t.wav")
+        return np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+
+
+class OpenMic:
+    """Talk-over mode: the echo-cancelled mic from PipeWire, always on, read by a background thread."""
+
+    def __init__(self):
+        self.q = queue.Queue()
+        self.p = subprocess.Popen(["pw-record", "--target", MIC, "--raw", "--format", "s16", "--rate", str(RATE),
+                                   "--channels", "1", "-"], stdout=subprocess.PIPE)
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self):
+        while True:
+            raw = self.p.stdout.read(FRAME * 2)
+            if len(raw) < FRAME * 2:
+                self.q.put(None)
+                return
+            self.q.put(np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0)
+
+    def frame(self, timeout=None):
+        try:
+            f = self.q.get(timeout=timeout)
+        except queue.Empty:
+            return None
+        if f is None:
+            raise SystemExit(f"The echo-cancelled mic '{MIC}' stopped. Check it with: wpctl status")
+        return f
+
+    def drain(self):
+        while not self.q.empty():
+            self.q.get_nowait()
+
+
+class Ears:
+    def __init__(self):
+        sp = spm.SentencePieceProcessor(model_file=str(KWS_DIR / "bpe.model"))
+        lines = [" ".join(sp.encode(p, out_type=str)) + f" :{b} #{t} @{p.replace(' ', '_')}"
+                 for group, b, t in WAKE for p in group]
+        kw = Path(tempfile.gettempdir()) / "beepo_keywords.txt"
+        kw.write_text("\n".join(lines) + "\n")
+        m = "epoch-12-avg-2-chunk-16-left-64.int8.onnx"
+        self.kws = sherpa_onnx.KeywordSpotter(
+            tokens=str(KWS_DIR / "tokens.txt"), encoder=str(KWS_DIR / f"encoder-{m}"),
+            decoder=str(KWS_DIR / f"decoder-{m}"), joiner=str(KWS_DIR / f"joiner-{m}"),
+            num_threads=1, keywords_file=str(kw), provider="cpu")
+        self.kws_stream = self.kws.create_stream()
+
+        cfg = sherpa_onnx.VadModelConfig()
+        cfg.silero_vad.model = str(BEEPO / "silero_vad.onnx")
+        cfg.silero_vad.threshold = VAD_THRESHOLD
+        cfg.silero_vad.min_silence_duration = PAUSE_S  # this much quiet ends what you're saying
+        cfg.silero_vad.min_speech_duration = MIN_SPEECH_S
+        cfg.silero_vad.max_speech_duration = 20
+        cfg.sample_rate = RATE
+        self.vad = sherpa_onnx.VoiceActivityDetector(cfg, buffer_size_in_seconds=30)
+
+        bcfg = sherpa_onnx.VadModelConfig()  # a stricter detector for talk-over, so echo leftovers don't count
+        bcfg.silero_vad.model = str(BEEPO / "silero_vad.onnx")
+        bcfg.silero_vad.threshold = BARGE_VAD
+        bcfg.silero_vad.min_silence_duration = 0.3
+        bcfg.silero_vad.min_speech_duration = BARGE_S
+        bcfg.sample_rate = RATE
+        self.barge_vad = sherpa_onnx.VoiceActivityDetector(bcfg, buffer_size_in_seconds=30)
+
+        self.stt = sherpa_onnx.OfflineRecognizer.from_moonshine(
+            preprocessor=str(STT_DIR / "preprocess.onnx"), encoder=str(STT_DIR / "encode.int8.onnx"),
+            uncached_decoder=str(STT_DIR / "uncached_decode.int8.onnx"),
+            cached_decoder=str(STT_DIR / "cached_decode.int8.onnx"),
+            tokens=str(STT_DIR / "tokens.txt"), num_threads=2)
+
+    def woke(self, frame):
+        self.kws_stream.accept_waveform(RATE, frame)
+        while self.kws.is_ready(self.kws_stream):
+            self.kws.decode_stream(self.kws_stream)
+            if self.kws.get_result(self.kws_stream):
+                self.kws.reset_stream(self.kws_stream)
+                return True
+        return False
+
+    def reset_wake(self):
+        self.kws.reset_stream(self.kws_stream)
+
+    def barged(self, frame):
+        """True once someone has talked over Beepo for BARGE_S seconds."""
+        self.barge_vad.accept_waveform(frame)
+        return self.barge_vad.is_speech_detected()
+
+    def reset_barge(self):
+        self.barge_vad.reset()
+
+    def utterance(self, frames, wait_s):
+        """Next thing said, as audio, or None if nobody talks within wait_s."""
+        self.vad.reset()
+        start, talking, heard = time.time(), False, []
+        for frame in frames:
+            heard.append(frame)
+            self.vad.accept_waveform(frame)
+            talking = talking or self.vad.is_speech_detected()
+            if not self.vad.empty():
+                seg = self.vad.front
+                self.vad.pop()
+                if len(seg.samples) < MIN_SPEECH_S * RATE:
+                    continue
+                allaudio = np.concatenate(heard)
+                begin = max(0, seg.start - int(PREROLL_S * RATE))
+                return allaudio[begin:seg.start + len(seg.samples) + int(0.2 * RATE)]
+            if not talking and time.time() - start > wait_s:
+                return None
+        return None
+
+    def transcribe(self, audio):
+        s = self.stt.create_stream()
+        s.accept_waveform(RATE, audio)
+        self.stt.decode_stream(s)
+        return s.result.text.strip()
+
+
+# ---------- brain ----------
+
+class Brain:
+    def __init__(self):
+        self.history = []
+
+    def think(self, text, verses=None, cancel=None):
+        """Streams the reply, one sentence at a time. verses: real Bible text to answer from."""
+        now = datetime.datetime.now()
+        msgs = [{"role": "system", "content": SYSTEM + f"\nRight now it is {spoken_time(now)} on {spoken_date(now)}."}]
+        msgs += self.history
+        if verses:
+            msgs.append({"role": "system", "content":
+                         "Bible verses from the King James Version, looked up just now:\n" + verses + "\n"
+                         "If the question is about the Bible, answer from these verses. When you quote, quote the "
+                         "words exactly and say where they're from, like John chapter 3 verse 16. Explain old "
+                         "words simply. Never make up a verse. If these verses don't fit the question, ignore them."})
+        msgs.append({"role": "user", "content": text})
+        body = {"model": LLM_MODEL, "messages": msgs, "stream": True, "keep_alive": "60m",
+                "options": {"temperature": 0.7, "num_predict": 180, "num_ctx": 2048}}
+        if "qwen3" in LLM_MODEL:
+            body["think"] = False
+        req = urllib.request.Request(LLM_URL + "/api/chat", json.dumps(body).encode(),
+                                     {"Content-Type": "application/json"})
+        reply, buf = "", ""
+        with urllib.request.urlopen(req, timeout=120) as r:
+            for line in r:
+                if cancel is not None and cancel.is_set():
+                    break
+                if not line.strip():
+                    continue
+                piece = json.loads(line).get("message", {}).get("content", "")
+                reply += piece
+                buf += piece
+                while (m := re.search(r"[.!?](\s|$)", buf)) and len(buf[:m.end()].strip()) > 1:
+                    yield clean(buf[:m.end()])
+                    buf = buf[m.end():]
+        if clean(buf):
+            yield clean(buf)
+        self.history += [{"role": "user", "content": text}, {"role": "assistant", "content": reply.strip()}]
+        self.history = self.history[-2 * MAX_TURNS:]
+
+
+def clean(s):
+    s = re.sub(r"<think>.*?</think>|\*[^*]*\*|[#_`~]", "", s, flags=re.S)
+    s = re.sub("[\U0001F000-\U0001FAFF☀-➿️‍]", "", s)
+    return " ".join(s.split())
+
+
+# ---------- quick answers from the Pi itself (no AI needed) ----------
+
+def spoken_time(now):
+    hour = now.hour % 12 or 12
+    ampm = "at night" if now.hour < 5 else "in the morning" if now.hour < 12 else "in the afternoon" if now.hour < 17 else "in the evening" if now.hour < 21 else "at night"
+    if now.minute == 0:
+        return f"{hour} o'clock {ampm}"
+    return f"{hour}:{now.minute:02d} {ampm}"
+
+
+def spoken_date(now):
+    day = now.day
+    suffix = "th" if 11 <= day <= 13 else {1: "st", 2: "nd", 3: "rd"}.get(day % 10, "th")
+    return f"{now:%A}, {now:%B} {day}{suffix}, {now.year}"
+
+
+def quick_answer(text):
+    t = text.lower()
+    now = datetime.datetime.now()
+    if re.search(r"\bwhat('?s| is) the time\b|\bwhat time\b|\btime is it\b", t):
+        return f"It's {spoken_time(now)}."
+    if re.search(r"\bwhat('?s| is) (the |today'?s )?date\b|\bwhat day\b|\bwhich day\b|\bday is (it|today)\b", t):
+        return f"Today is {spoken_date(now)}."
+    if re.search(r"\bwhat (month|year)\b", t):
+        return f"It's {now:%B} {now.year}."
+    return None
+
+
+# ---------- voice ----------
+
+class Voice:
+    def __init__(self):
+        self.k = Kokoro(str(MODELS / "kokoro-v1.0.int8.onnx"), str(MODELS / "voices-v1.0.bin"))
+        self.q = queue.Queue()
+        self.gen, self.proc = 0, None  # gen goes up on stop(), so queued sentences are dropped
+        threading.Thread(target=self._play_loop, daemon=True).start()
+
+    def synth(self, text):
+        audio, rate = self.k.create(text, voice=VOICE, speed=1.0, lang="en-gb" if VOICE.startswith("b") else "en-us")
+        return audio, rate
+
+    def say(self, text):
+        """Queue a sentence. Synthesis happens here, playback in the background."""
+        if text:
+            self.q.put(self.synth(text))
+
+    def tone(self, rising=True):
+        t = np.arange(int(0.08 * 24000)) / 24000
+        notes = (660, 990) if rising else (660, 440)
+        self.q.put((np.concatenate([0.3 * np.sin(2 * np.pi * f * t) * np.hanning(len(t)) for f in notes]), 24000))
+
+    def wait(self):
+        self.q.join()
+
+    def busy(self):
+        return self.q.unfinished_tasks > 0
+
+    def stop(self):
+        """Stop talking now: drop what's queued and cut the sentence that's playing."""
+        self.gen += 1
+        while True:
+            try:
+                self.q.get_nowait()
+                self.q.task_done()
+            except queue.Empty:
+                break
+        p = self.proc
+        if p and p.poll() is None:
+            p.terminate()
+
+    def _play_loop(self):
+        while True:
+            audio, rate = self.q.get()
+            gen = self.gen
+            pad = np.zeros(int(0.25 * rate), dtype=np.float32)  # small USB speakers clip the edges
+            with tempfile.NamedTemporaryFile(suffix=".wav") as f:
+                sf.write(f.name, np.concatenate([pad, audio, pad]), rate, subtype="PCM_16")
+                cmd = (["pw-play", "--target", SPEAKER, f.name] if BARGE_IN
+                       else ["aplay", "-q", "-D", SPEAKER, f.name])
+                if gen == self.gen:
+                    self.proc = subprocess.Popen(cmd)
+                    try:
+                        self.proc.wait(timeout=120)
+                    except subprocess.TimeoutExpired:
+                        self.proc.kill()
+            self.q.task_done()
+
+
+# ---------- main ----------
+
+def answer(brain, voice, text, cancel=None, wait=True):
+    max_volume()
+    t0, first = time.time(), None
+    quick = quick_answer(text)
+    if quick:  # time and date come from the Pi's clock, never from the AI's guess
+        log("Beepo:", quick)
+        voice.say(quick)
+        if wait:
+            voice.wait()
+        return
+    found = BIBLE.handle(text) if BIBLE else None
+    if found and found[0] == "read":  # "read John 3:16": straight from the Bible, word for word
+        for sentence in found[1]:
+            if cancel is not None and cancel.is_set():
+                return
+            log("Beepo:", sentence)
+            voice.say(sentence)
+        if wait:
+            voice.wait()
+        return
+    verses = found[1] if found else None
+    if verses:
+        log("(Bible:", verses.replace("\n", " | ")[:200], ")")
+    try:
+        for sentence in brain.think(text, verses, cancel):
+            if cancel is not None and cancel.is_set():
+                return
+            if first is None:
+                first = time.time() - t0
+            log("Beepo:", sentence)
+            voice.say(sentence)
+    except OSError as e:
+        log("brain error:", e)
+        voice.say("Oops, my brain isn't awake yet. Ask a grown-up to check on me.")
+    if wait:
+        voice.wait()
+    log(f"(first words after {first or 0:.1f} s, CPU {cpu_temp():.0f} C)")
+    if cpu_temp() > 80:
+        log("WARNING: the Pi is hot. It will slow down. An Active Cooler fixes this.")
+
+
+def typed(brain, voice):
+    while True:
+        try:
+            text = input("you> ").strip()
+        except EOFError:
+            return
+        if text:
+            answer(brain, voice, text)
+
+
+def talk_over(ears, brain, voice):
+    """The conversation loop with talk-over: the mic never turns off, and talking over Beepo stops it."""
+    mic = OpenMic()
+
+    def frames(first=()):
+        yield from first
+        while True:
+            yield mic.frame()
+
+    voice.say(f"Hi {CHILD}! I'm Beepo. Say hey Beepo to talk to me. You can talk over me any time.")
+    voice.wait()
+    mic.drain()
+    log('Ready (talk-over on). Say "Hey Beepo".')
+    while True:
+        if not ears.woke(mic.frame()):
+            continue
+        log("(woke up)")
+        voice.tone(True)
+        voice.wait()
+        mic.drain()
+        wait_s, lead_in = WAIT_FOR_SPEECH_S, []
+        while True:
+            audio = ears.utterance(frames(lead_in), wait_s)
+            if audio is None:
+                voice.tone(False)
+                voice.wait()
+                break
+            text = ears.transcribe(audio)
+            log(f"{CHILD}:", text or "(couldn't make it out)")
+            if re.search(r"\b(bye|goodbye|good night|that's all)\b", text or "", re.I):
+                voice.say(f"Okay! Bye {CHILD}!")
+                voice.wait()
+                break
+            if re.fullmatch(r"\W*(okay |ok )?(stop|be quiet|quiet|shush|shh+|hush)\W*", text or "", re.I):
+                wait_s, lead_in = FOLLOW_UP_S, []  # "stop" just stops Beepo; it's not a question
+                continue
+            cancel = threading.Event()
+            if text:
+                worker = threading.Thread(target=answer, args=(brain, voice, text, cancel, False), daemon=True)
+            else:
+                worker = threading.Thread(target=voice.say, args=("Sorry, I didn't catch that. Say it again?",),
+                                          daemon=True)
+            worker.start()
+            ears.reset_barge()
+            ears.reset_wake()
+            recent = collections.deque(maxlen=int(1.5 * RATE / FRAME))  # what was said as the talk-over began
+            interrupted = False
+            while worker.is_alive() or voice.busy():
+                f = mic.frame(timeout=0.1)
+                if f is None:
+                    continue
+                recent.append(f)
+                if ears.barged(f) or ears.woke(f):
+                    cancel.set()
+                    voice.stop()
+                    interrupted = True
+                    log("(interrupted)")
+                    break
+            if interrupted:
+                worker.join(timeout=5)
+                wait_s, lead_in = WAIT_FOR_SPEECH_S, list(recent)
+            else:
+                wait_s, lead_in = FOLLOW_UP_S, []
+        ears.reset_wake()
+        log('Ready (talk-over on). Say "Hey Beepo".')
+
+
+def main():
+    log(f"Loading (brain {LLM_MODEL} at {LLM_URL}, voice {VOICE})...")
+    max_volume()
+    voice, brain = Voice(), Brain()
+    if "--type" in sys.argv:
+        return typed(brain, voice)
+    ears = Ears()
+    if BARGE_IN:
+        return talk_over(ears, brain, voice)
+    mic = Mic()
+
+    def frames():
+        while True:
+            yield mic.frame()
+
+    voice.say(f"Hi {CHILD}! I'm Beepo. Say hey Beepo to talk to me.")
+    voice.wait()
+    mic.start()
+    log('Ready. Say "Hey Beepo".')
+    while True:
+        if not ears.woke(mic.frame()):
+            continue
+        log("(woke up)")
+        mic.stop()
+        voice.tone(True)
+        voice.wait()
+        wait_s = WAIT_FOR_SPEECH_S
+        while True:  # a conversation: keep going until nobody talks for a while
+            mic.start()
+            audio = ears.utterance(frames(), wait_s)
+            mic.stop()
+            if audio is None:
+                voice.tone(False)
+                voice.wait()
+                break
+            text = ears.transcribe(audio)
+            log(f"{CHILD}:", text or "(couldn't make it out)")
+            if not text:
+                voice.say("Sorry, I didn't catch that. Can you say it again?")
+                voice.wait()
+            elif re.search(r"\b(bye|goodbye|good night|that's all|stop)\b", text, re.I):
+                voice.say(f"Okay! Bye {CHILD}!")
+                voice.wait()
+                break
+            else:
+                answer(brain, voice, text)
+            wait_s = FOLLOW_UP_S
+        ears.reset_wake()
+        mic.start()
+        log('Ready. Say "Hey Beepo".')
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        pass
