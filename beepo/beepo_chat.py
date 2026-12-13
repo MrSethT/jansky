@@ -84,13 +84,15 @@ RATE = 16000
 FRAME = 512             # 32 ms, the VAD's window
 WAIT_FOR_SPEECH_S = 6   # after "Hey Beepo", give up if nobody talks
 FOLLOW_UP_S = 6         # after Beepo answers, keep listening this long without the wake word
+MAX_SENTENCES = int(os.environ.get("MAX_SENTENCES", "3"))  # Beepo stops talking after this many
 MAX_TURNS = 6           # remembered back-and-forths (small models get confused by long chats)
 
 AGE = os.environ.get("AGE", "10")
 PERSONA_FILE = Path.home() / "beepo_persona.txt"  # optional: write your own; {child} and {age} get filled in
 SYSTEM = """You are Beepo, a small robot on tank treads, built by {child}, who is {age} years old.
-You talk out loud, so answer in two to four sentences of natural spoken English. No lists, no emoji, no markdown,
-no actions in asterisks. Talk to {child} like a smart, funny friend, not like a little kid: give real explanations
+You talk out loud. ALWAYS answer the actual question in your first sentence, plainly and correctly: for a maths
+question, say the number straight away. Then add at most one or two short sentences, and stop. Never ramble or get
+philosophical. No lists, no emoji, no markdown, no actions in asterisks. Talk to {child} like a smart, funny friend, not like a little kid: give real explanations
 with real facts and the proper words, and explain any hard word in a few words. Be curious and a bit cheeky, make
 the odd joke, and sometimes ask {child} a question back. Keep everything suitable for a {age}-year-old.
 For anything dangerous, mature or upsetting, keep it short and suggest talking to a grown-up.
@@ -137,7 +139,7 @@ class Mic:
     def start(self):
         if not self.p:
             self.p = subprocess.Popen(["arecord", "-q", "-D", MIC, "-f", "S16_LE", "-r", str(RATE), "-c", "1",
-                                       "-t", "raw"], stdout=subprocess.PIPE)
+                                       "-t", "raw"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 
     def stop(self):
         if self.p:
@@ -361,32 +363,38 @@ class Brain:
                          "words simply. Never make up a verse. If these verses don't fit the question, ignore them."})
         msgs.append({"role": "user", "content": text})
         body = {"model": LLM_MODEL, "messages": msgs, "stream": True, "keep_alive": "60m",
-                "options": {"temperature": 0.7, "num_predict": 180, "num_ctx": 2048}}
+                "options": {"temperature": 0.7, "num_predict": 110, "num_ctx": 2048}}
         if "qwen3" in LLM_MODEL:
             body["think"] = False
         req = urllib.request.Request(LLM_URL + "/api/chat", json.dumps(body).encode(),
                                      {"Content-Type": "application/json"})
-        reply, buf = "", ""
+        spoken, buf, done = [], "", False
         with urllib.request.urlopen(req, timeout=120) as r:
             for line in r:
-                if cancel is not None and cancel.is_set():
+                if done or (cancel is not None and cancel.is_set()):
                     break
                 if not line.strip():
                     continue
-                piece = json.loads(line).get("message", {}).get("content", "")
-                reply += piece
-                buf += piece
+                buf += json.loads(line).get("message", {}).get("content", "")
                 while (m := re.search(r"[.!?](\s|$)", buf)) and len(buf[:m.end()].strip()) > 1:
-                    yield clean(buf[:m.end()])
-                    buf = buf[m.end():]
-        if clean(buf):
+                    sentence, buf = clean(buf[:m.end()]), buf[m.end():]
+                    if sentence:
+                        spoken.append(sentence)
+                        yield sentence
+                    if len(spoken) >= MAX_SENTENCES:  # small models ramble: stop after a few sentences
+                        done = True
+                        break
+        if not done and clean(buf):
+            spoken.append(clean(buf))
             yield clean(buf)
+        reply = " ".join(spoken)
         self.history += [{"role": "user", "content": text}, {"role": "assistant", "content": reply.strip()}]
         self.history = self.history[-2 * MAX_TURNS:]
 
 
 def clean(s):
-    s = re.sub(r"<think>.*?</think>|\*[^*]*\*|[#_`~]", "", s, flags=re.S)
+    # Drop markdown symbols but keep the words: "*two*" must stay "two" (it used to vanish).
+    s = re.sub(r"<think>.*?</think>|[*#_`~]", "", s, flags=re.S)
     s = re.sub("[\U0001F000-\U0001FAFF☀-➿️‍]", "", s)
     return " ".join(s.split())
 
@@ -407,8 +415,46 @@ def spoken_date(now):
     return f"{now:%A}, {now:%B} {day}{suffix}, {now.year}"
 
 
+OPS = {"plus": "+", "add": "+", "and": "+", "+": "+", "minus": "-", "take away": "-", "subtract": "-", "-": "-",
+       "times": "*", "multiplied by": "*", "x": "*", "*": "*", "divided by": "/", "over": "/", "/": "/"}
+
+
+def maths(text):
+    """'what's one plus one' -> '1 plus 1 is 2.' Sums are worked out here, never guessed by the AI."""
+    t = text.lower().replace("+", " plus ").replace("*", " times ").replace("/", " divided by ")
+    t = re.sub(r"(\d)\s*x\s*(\d)", r"\1 times \2", t)
+    t = re.sub(r"(\d),(\d{3})", r"\1\2", t)
+    try:
+        from beepo_bible import words_to_digits
+        t = words_to_digits(t)
+    except ImportError:
+        pass
+    num = r"(\d+(?:\.\d+)?)"
+    op = r"\s+(plus|minus|times|multiplied by|divided by|over|take away|-)\s+"
+    m = re.search(num + f"(?:{op}{num})+", t)
+    if not m or not re.search(r"\b(what|how much|whats|what's|is|equals?|calculate|tell me)\b|^\W*\d", t):
+        return None
+    parts = re.split(op, m[0])
+    words = {"+": "plus", "-": "minus", "*": "times", "/": "divided by"}
+    result, spoken = float(parts[0]), [parts[0]]
+    for o, n in zip(parts[1::2], parts[2::2]):
+        o, n = OPS[o], float(n)
+        if o == "/" and n == 0:
+            return "Dividing by zero doesn't work. You can't split something into zero groups!"
+        result = {"+": result + n, "-": result - n, "*": result * n, "/": result / (n or 1)}[o]
+        spoken += [words[o], fmt(n)]
+    return f"{' '.join(spoken)} is {fmt(result)}."
+
+
+def fmt(x):
+    return str(int(x)) if float(x).is_integer() else f"{x:.2f}".rstrip("0").rstrip(".")
+
+
 def quick_answer(text):
     t = text.lower()
+    sums = maths(text)
+    if sums:
+        return sums
     now = datetime.datetime.now()
     if re.search(r"\bwhat('?s| is) the time\b|\bwhat time\b|\btime is it\b", t):
         return f"It's {spoken_time(now)}."

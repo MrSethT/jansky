@@ -12,9 +12,10 @@
 #   ~/beepo bible           (re)build the King James Bible database
 #   ~/beepo check           check the setup
 #   ~/beepo volumes         show every volume level
-# Settings go in front, e.g.  PAUSE=1.8 ~/beepo
+# Settings go in front, e.g.  PAUSE=1.8 ~/beepo   or, to keep them, in ~/.beepo.env (one per line, like LLM_MODEL=qwen3:1.7b)
 DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 PY=~/jansky-v2/venv/bin/python
+if [ -f ~/.beepo.env ]; then set -a; . ~/.beepo.env; set +a; fi
 case "${1:-chat}" in
   chat)       exec "$PY" "$DIR/beepo_chat.py" ;;
   talkover)   BARGE_IN=1 exec "$PY" "$DIR/beepo_chat.py" ;;
