@@ -12,11 +12,25 @@
 #   ~/beepo bible           (re)build the King James Bible database
 #   ~/beepo check           check the setup
 #   ~/beepo volumes         show every volume level
+#   ~/beepo autostart       start Beepo every time the Pi turns on   (~/beepo autostart off to stop that)
+#   ~/beepo start | stop    start or stop the background Beepo now
+#   ~/beepo log             watch what the background Beepo hears and says (Ctrl+C to stop watching)
+# Autostart uses talk-over if ~/.beepo.env has BEEPO_MODE=talkover.
 # Settings go in front, e.g.  PAUSE=1.8 ~/beepo   or, to keep them, in ~/.beepo.env (one per line, like LLM_MODEL=qwen3:1.7b)
 DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 PY=~/jansky-v2/venv/bin/python
 if [ -f ~/.beepo.env ]; then set -a; . ~/.beepo.env; set +a; fi
-case "${1:-chat}" in
+CMD="${1:-${BEEPO_MODE:-chat}}"
+
+# Only one Beepo can use the mic. If the background one is running, say so instead of failing oddly.
+case "$CMD" in chat|talkover|type|wake-train|wake-tune|voices)
+  if [ -z "$INVOCATION_ID" ] && systemctl --user is-active -q beepo 2>/dev/null; then
+    echo "Beepo is already running in the background. Stop it first:  ~/beepo stop"
+    exit 1
+  fi ;;
+esac
+
+case "$CMD" in
   chat)       exec "$PY" "$DIR/beepo_chat.py" ;;
   talkover)   BARGE_IN=1 exec "$PY" "$DIR/beepo_chat.py" ;;
   type)       exec "$PY" "$DIR/beepo_chat.py" --type ;;
@@ -28,5 +42,36 @@ case "${1:-chat}" in
   bible)      exec "$PY" "$DIR/beepo_bible.py" build ;;
   check)      exec bash "$DIR/check.sh" ;;
   volumes)    exec bash "$DIR/volumes.sh" ;;
-  *)          sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//' ;;
+  autostart)
+    if [ "$2" = off ]; then
+      systemctl --user disable --now beepo && echo "Beepo won't start by itself any more."
+      exit
+    fi
+    mkdir -p ~/.config/systemd/user
+    cat > ~/.config/systemd/user/beepo.service <<UNIT
+[Unit]
+Description=Beepo the robot
+After=pipewire.service wireplumber.service sound.target
+
+[Service]
+# Wait (up to a minute) for the Ollama brain to be ready after boot.
+ExecStartPre=/bin/sh -c 'for i in \$(seq 60); do curl -fs http://localhost:11434/ >/dev/null && exit 0; sleep 1; done; exit 0'
+ExecStart=$DIR/beepo.sh
+Restart=on-failure
+RestartSec=5
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=default.target
+UNIT
+    systemctl --user daemon-reload
+    systemctl --user enable --now beepo
+    # Start at boot even before anyone logs in.
+    loginctl show-user "${USER:-$(id -un)}" -p Linger 2>/dev/null | grep -q yes || sudo loginctl enable-linger "${USER:-$(id -un)}"
+    echo "Beepo will now start every time the Pi turns on, and it's running now."
+    echo "Watch it:  ~/beepo log     Stop it:  ~/beepo stop     Turn off autostart:  ~/beepo autostart off" ;;
+  start)      systemctl --user start beepo && echo "Beepo started in the background. Watch it with: ~/beepo log" ;;
+  stop)       systemctl --user stop beepo && echo "Background Beepo stopped." ;;
+  log)        exec journalctl --user -u beepo -f -n 30 -o cat ;;
+  *)          sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//' ;;
 esac
