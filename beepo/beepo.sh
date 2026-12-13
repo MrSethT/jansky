@@ -24,8 +24,10 @@ CMD="${1:-${BEEPO_MODE:-chat}}"
 
 # Only one Beepo can use the mic. If the background one is running, say so instead of failing oddly.
 case "$CMD" in chat|talkover|type|wake-train|wake-tune|voices)
-  if [ -z "$INVOCATION_ID" ] && systemctl --user is-active -q beepo 2>/dev/null; then
-    echo "Beepo is already running in the background. Stop it first:  ~/beepo stop"
+  state=$(systemctl --user show -p ActiveState --value beepo 2>/dev/null)
+  if [ -z "$INVOCATION_ID" ] && { [ "$state" = active ] || [ "$state" = activating ]; }; then
+    echo "Beepo is already running in the background (it starts by itself now), so just say \"Hey Beepo\"."
+    echo "Watch it:  ~/beepo log      To run it here instead:  ~/beepo stop   then   ~/beepo"
     exit 1
   fi ;;
 esac
