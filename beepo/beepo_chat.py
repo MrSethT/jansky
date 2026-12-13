@@ -214,10 +214,10 @@ class Ears:
 
         icfg = sherpa_onnx.VadModelConfig()  # finds short phrases while waiting, for the wake word backup
         icfg.silero_vad.model = str(BEEPO / "silero_vad.onnx")
-        icfg.silero_vad.threshold = VAD_THRESHOLD
-        icfg.silero_vad.min_silence_duration = 0.5
-        icfg.silero_vad.min_speech_duration = 0.3
-        icfg.silero_vad.max_speech_duration = 8
+        icfg.silero_vad.threshold = max(VAD_THRESHOLD, 0.5)  # a bit stricter, so room noise doesn't keep it "talking"
+        icfg.silero_vad.min_silence_duration = 0.4
+        icfg.silero_vad.min_speech_duration = 0.25
+        icfg.silero_vad.max_speech_duration = 4  # never wait longer than this before checking for the name
         icfg.sample_rate = RATE
         self.idle_vad = sherpa_onnx.VoiceActivityDetector(icfg, buffer_size_in_seconds=30)
         self.last_heard = ""
