@@ -91,16 +91,12 @@ MAX_TURNS = 6           # remembered back-and-forths (small models get confused 
 
 AGE = os.environ.get("AGE", "10")
 PERSONA_FILE = Path.home() / "beepo_persona.txt"  # optional: write your own; {child} and {age} get filled in
-SYSTEM = """You are Beepo, a small robot on tank treads, built by {child}, who is {age} years old.
-You talk out loud. ALWAYS answer the actual question in your first sentence, plainly and correctly: for a maths
-question, say the number straight away. Then add at most one or two short sentences, and stop. Never ramble or get
-philosophical. No lists, no emoji, no markdown, no actions in asterisks. Talk to {child} like a smart, funny friend, not like a little kid: give real explanations
-with real facts and the proper words, and explain any hard word in a few words. Be curious and a bit cheeky, make
-the odd joke, and sometimes ask {child} a question back. Keep everything suitable for a {age}-year-old.
-For anything dangerous, mature or upsetting, keep it short and suggest talking to a grown-up.
-If you are not sure about a fact, say so instead of guessing. You can talk and listen, but you can't move or see yet,
-so never pretend you can. You have the King James Bible stored inside you,
-and when Bible verses are given to you, quote them exactly."""
+SYSTEM = """You are Beepo, a small robot on tank treads built by {child}, age {age}. You speak out loud.
+Answer the question in your first sentence, plainly and correctly (for maths, say the number). Then at most one or
+two short sentences. No rambling, lists, emoji, markdown or maths symbols: say "times", not a symbol.
+Talk like a smart, funny friend: real facts, proper words, explain hard words briefly, sometimes ask a question back.
+Keep it right for a {age}-year-old; for anything dangerous or upsetting, suggest a grown-up. If unsure, say so.
+You can talk and listen but can't move or see yet. Quote Bible verses you are given exactly."""
 if PERSONA_FILE.exists():
     SYSTEM = PERSONA_FILE.read_text()
 SYSTEM = SYSTEM.replace("{child}", CHILD).replace("{age}", AGE)
@@ -352,10 +348,21 @@ class Brain:
     def __init__(self):
         self.history = []
 
-    def think(self, text, verses=None, cancel=None):
+    def warm_up(self):
+        """Load the model and read the system prompt now, in the background, so the first answer is quick."""
+        def go():
+            try:
+                for _ in self.think("Hi!", remember=False):
+                    pass
+            except OSError as e:
+                log("brain warm-up failed:", e)
+        threading.Thread(target=go, daemon=True).start()
+
+    def think(self, text, verses=None, cancel=None, remember=True):
         """Streams the reply, one sentence at a time. verses: real Bible text to answer from."""
         now = datetime.datetime.now()
-        msgs = [{"role": "system", "content": SYSTEM + f"\nRight now it is {spoken_time(now)} on {spoken_date(now)}."}]
+        # The system prompt never changes, so Ollama can reuse its work on it (much faster). The time goes last.
+        msgs = [{"role": "system", "content": SYSTEM}]
         msgs += self.history
         if verses:
             msgs.append({"role": "system", "content":
@@ -363,8 +370,8 @@ class Brain:
                          "If the question is about the Bible, answer from these verses. When you quote, quote the "
                          "words exactly and say where they're from, like John chapter 3 verse 16. Explain old "
                          "words simply. Never make up a verse. If these verses don't fit the question, ignore them."})
-        msgs.append({"role": "user", "content": text})
-        body = {"model": LLM_MODEL, "messages": msgs, "stream": True, "keep_alive": "60m",
+        msgs.append({"role": "user", "content": f"{text}\n(It is {spoken_time(now)}, {spoken_date(now)}.)"})
+        body = {"model": LLM_MODEL, "messages": msgs, "stream": True, "keep_alive": "24h",
                 "options": {"temperature": 0.7, "num_predict": 110, "num_ctx": 2048}}
         if "qwen3" in LLM_MODEL:
             body["think"] = False
@@ -390,13 +397,25 @@ class Brain:
             spoken.append(clean(buf))
             yield clean(buf)
         reply = " ".join(spoken)
-        self.history += [{"role": "user", "content": text}, {"role": "assistant", "content": reply.strip()}]
+        if remember:
+            self.history += [{"role": "user", "content": text}, {"role": "assistant", "content": reply.strip()}]
         self.history = self.history[-2 * MAX_TURNS:]
+
+
+LATEX = {r"\times": " times ", r"\cdot": " times ", r"\div": " divided by ", r"\pm": " plus or minus ",
+         r"\sqrt": " the square root of ", r"\approx": " about ", r"\neq": " is not ", r"\leq": " is at most ",
+         r"\geq": " is at least ", r"\pi": " pi ", r"^2": " squared", r"^3": " cubed", "=": " equals ",
+         "×": " times ", "÷": " divided by ", "√": " the square root of ", "²": " squared", "³": " cubed"}
 
 
 def clean(s):
     # Drop markdown symbols but keep the words: "*two*" must stay "two" (it used to vanish).
     s = re.sub(r"<think>.*?</think>|[*#_`~]", "", s, flags=re.S)
+    # Maths written for a screen ("$7 \times 7 = 49$") turned into words for speaking.
+    if re.search(r"[$\\×÷√²³=]", s):
+        for k, v in LATEX.items():
+            s = s.replace(k, v)
+        s = re.sub(r"\\[a-zA-Z]+|[${}\\]", " ", s)
     s = re.sub("[\U0001F000-\U0001FAFF☀-➿️‍]", "", s)
     return " ".join(s.split())
 
@@ -423,6 +442,17 @@ OPS = {"plus": "+", "add": "+", "and": "+", "+": "+", "minus": "-", "take away":
 
 def maths(text):
     """'what's one plus one' -> '1 plus 1 is 2.' Sums are worked out here, never guessed by the AI."""
+    try:
+        from beepo_bible import words_to_digits
+        w = words_to_digits(text.lower())
+    except ImportError:
+        w = text.lower()
+    if m := re.search(r"square root of (\d+(?:\.\d+)?)", w):
+        n = float(m[1])
+        return f"The square root of {fmt(n)} is {fmt(round(n ** 0.5, 2))}."
+    if m := re.search(r"(\d+(?:\.\d+)?) (squared|cubed)", w):
+        n, p = float(m[1]), 2 if m[2] == "squared" else 3
+        return f"{fmt(n)} {m[2]} is {fmt(n ** p)}."
     t = text.lower().replace("+", " plus ").replace("*", " times ").replace("/", " divided by ")
     t = re.sub(r"(\d)\s*x\s*(\d)", r"\1 times \2", t)
     t = re.sub(r"(\d),(\d{3})", r"\1\2", t)
@@ -743,6 +773,7 @@ def main():
     log(f"Loading (brain {LLM_MODEL} at {LLM_URL}, voice {VOICE})...")
     max_volume()
     voice, brain = Voice(), Brain()
+    brain.warm_up()
     if "--type" in sys.argv:
         return typed(brain, voice)
     ears = Ears()
