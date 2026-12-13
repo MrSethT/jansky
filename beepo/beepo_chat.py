@@ -294,30 +294,40 @@ class Ears:
 
 # How speech-to-text tends to spell "Beepo", especially in a kid's voice.
 SOUNDS_LIKE = {"beepo", "bipo", "bepo", "beppo", "bippo", "bebo", "beebo", "peepo", "pepo", "depot", "beep",
-               "beeper", "bebop", "bee", "b", "people", "beeple", "bpo", "vipo", "deepo", "teepo"}
+               "beeper", "bebop", "bee", "b", "people", "beeple", "bpo", "vipo", "deepo", "teepo",
+               "bb", "beebee", "bebe", "bibi", "beeby", "bp", "pb"}
+
+
+GREETINGS = ("hey", "hi", "hay", "hello", "ok", "okay", "a", "eh", "yo")
+COMMON = ("people", "bee", "b", "bb", "beep", "depot", "bebop", "beeper", "baby", "bebe", "bibi")
 
 
 def wake_text(text):
     """None if this isn't someone calling Beepo. Otherwise what they said after the name ("" if nothing)."""
-    words = re.findall(r"[a-z']+", text.lower())
-    if words and words[0] in ("hey", "hi", "hay", "hello", "ok", "okay", "a", "eh"):
-        greet, words = True, words[1:]
-    else:
-        greet = False
-    if not words:
-        return None
-    first = words[0]
-    rest = " ".join(words[1:])
-    named = (WAKE_TEXT.match(text) is not None or first in SOUNDS_LIKE
+    words = []
+    for w in re.findall(r"[a-z']+", text.lower()):
+        if len(w) == 1 and words and re.fullmatch(r"[bp]+", words[-1]) and w in "bp":
+            words[-1] += w  # "b b" -> "bb"
+        else:
+            words.append(w)
+    # "Hey Beepo" can come after a word or two ("um, hey Beepo", "okay so hey Beepo")
+    for i in range(min(3, len(words))):
+        if words[i] in GREETINGS and i + 1 < len(words) and (i == 0 or words[i] != "a"):
+            rest = _named(words[i + 1], words[i + 2:], greet=True)
+            if rest is not None:
+                return rest
+    return _named(words[0], words[1:], greet=False) if words else None
+
+
+def _named(first, after, greet):
+    named = (WAKE_TEXT.match(first) is not None or first in SOUNDS_LIKE
              or difflib.SequenceMatcher(None, first, "beepo").ratio() >= (0.6 if greet else 0.8))
-    # Common words ("people", "bee", "b") only count as the name right after "hey", or said on their own.
-    if first in ("people", "bee", "b", "beep", "depot", "bebop", "beeper") and not (greet or len(words) == 1):
-        named = False
-    if first == "people" and len(words) > 1 and not greet:
+    # Common words only count as the name right after "hey", or said on their own.
+    if first in COMMON and not (greet or not after):
         named = False
     if not named:
         return None
-    return rest if len(words) > 3 else ""  # a short tail is probably cut off: just listen instead
+    return " ".join(after) if len(after) >= 3 else ""  # a short tail is probably cut off: just listen instead
 
 
 # ---------- brain ----------
