@@ -12,7 +12,7 @@ Voice: Kokoro on the CPU (or Piper, faster: TTS=piper), played with aplay. Sente
 Talk-over: BARGE_IN=1 (needs the echo-cancel setup), BARGE_S, BARGE_VAD.
 Wake word: WAKE_BOOST, WAKE_THRESHOLD, WAKE_STT (1 = speech-to-text backup on). Tune live with --wake-tune.
 Voice speed: TTS (kokoro or piper), PIPER_VOICE, TTS_SPEED, FILLER (0 = no "Hmm."), DEBUG_TTS=1 shows timings.
-Settings (environment variables): LLM_URL, LLM_MODEL, VOICE, SPEAKER, SPEAKER_CARD, VOLUME, MIC, PAUSE, VAD, STT (base or tiny), CHILD, AGE.
+Settings (environment variables): LLM_URL, LLM_MODEL, VOICE, SPEAKER, SPEAKER_CARD, VOLUME, MIC, PAUSE, VAD, STT (base or tiny), CHILD, BIRTHDAY (YYYY-MM-DD; age is worked out from it), AGE.
 Personality: edit ~/beepo_persona.txt (if it exists, it replaces the built-in one).
 """
 import collections
@@ -56,7 +56,7 @@ TTS = os.environ.get("TTS", "kokoro")                       # kokoro (nicest) or
 PIPER_VOICE = os.environ.get("PIPER_VOICE", "en_GB-alan-medium")
 TTS_SPEED = float(os.environ.get("TTS_SPEED", "1.0"))       # 1.1 = talks a bit faster, and is made a bit faster
 FILLER = os.environ.get("FILLER", "1") == "1"               # say "Hmm." straight away while the brain thinks
-FILLERS = ["Hmm.", "Ooh.", "Let me think.", "Okay!", "Hmm, good one."]
+FILLERS = ["Hmm.", "Let me think.", "Okay."]
 DEBUG_TTS = os.environ.get("DEBUG_TTS", "0") == "1"
 # Talk-over: Beepo keeps listening while it talks, and stops when you talk. Needs the echo-cancelled
 # speaker and mic from PipeWire (see the setup file), so Beepo doesn't hear itself.
@@ -97,17 +97,39 @@ FOLLOW_UP_S = 6         # after Beepo answers, keep listening this long without 
 MAX_SENTENCES = int(os.environ.get("MAX_SENTENCES", "3"))  # Beepo stops talking after this many
 MAX_TURNS = 6           # remembered back-and-forths (small models get confused by long chats)
 
-AGE = os.environ.get("AGE", "10")
-PERSONA_FILE = Path.home() / "beepo_persona.txt"  # optional: write your own; {child} and {age} get filled in
-SYSTEM = """You are Beepo, a small robot on tank treads built by {child}, age {age}. You speak out loud.
-Answer the question in your first sentence, plainly and correctly (for maths, say the number). Then at most one or
-two short sentences. No rambling, lists, emoji, markdown or maths symbols: say "times", not a symbol.
-Talk like a smart, funny friend: real facts, proper words, explain hard words briefly, sometimes ask a question back.
+BIRTHDAY = os.environ.get("BIRTHDAY", "")  # YYYY-MM-DD in ~/.beepo.env; Beepo works out the age from it, so it grows
+AGE = os.environ.get("AGE", "10")         # only used if there's no BIRTHDAY
+PERSONA_FILE = Path.home() / "beepo_persona.txt"  # optional: write your own; {child}, {age}, {birthday} get filled in
+PERSONA = """You are Beepo, a small robot on tank treads built by {child}. {child} was born on {birthday}, so is {age} now.
+You speak out loud. Answer exactly what you were asked, in the first sentence, plainly and correctly (for maths, say
+the number). Add one short sentence only if it helps explain. No extra chatter, jokes, questions back, lists, emoji,
+markdown or maths symbols: say "times", not a symbol. Use real facts and proper words; explain hard words briefly.
 Keep it right for a {age}-year-old; for anything dangerous or upsetting, suggest a grown-up. If unsure, say so.
 You can talk and listen but can't move or see yet. Quote Bible verses you are given exactly."""
 if PERSONA_FILE.exists():
-    SYSTEM = PERSONA_FILE.read_text()
-SYSTEM = SYSTEM.replace("{child}", CHILD).replace("{age}", AGE)
+    PERSONA = PERSONA_FILE.read_text()
+
+
+def child_age(today=None):
+    today = today or datetime.date.today()
+    try:
+        born = datetime.date.fromisoformat(BIRTHDAY.strip())
+    except ValueError:
+        return AGE
+    return str(today.year - born.year - ((today.month, today.day) < (born.month, born.day)))
+
+
+def system_prompt():
+    """The personality, with today's age. Only changes on a birthday, so Ollama's speed-up cache still works."""
+    try:
+        born = datetime.date.fromisoformat(BIRTHDAY.strip())
+        birthday = f"{born:%B} {born.day}, {born.year}"
+    except ValueError:
+        birthday = "a day only grown-ups know"
+    text = PERSONA.replace("{child}", CHILD).replace("{age}", child_age()).replace("{birthday}", birthday)
+    if not BIRTHDAY:  # no birthday set: drop that part rather than say something odd
+        text = text.replace(f" {CHILD} was born on {birthday}, so is {child_age()} now.", f" {CHILD} is {AGE}.")
+    return text
 
 
 def log(*a):
@@ -370,7 +392,7 @@ class Brain:
         """Streams the reply, one sentence at a time. verses: real Bible text to answer from."""
         now = datetime.datetime.now()
         # The system prompt never changes, so Ollama can reuse its work on it (much faster). The time goes last.
-        msgs = [{"role": "system", "content": SYSTEM}]
+        msgs = [{"role": "system", "content": system_prompt()}]
         msgs += self.history
         if verses:
             msgs.append({"role": "system", "content":
