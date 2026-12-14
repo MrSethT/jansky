@@ -10,6 +10,7 @@
 #   ~/beepo wake-tune       see live what Beepo hears, to tune "Hey Beepo" (nothing is spoken)
 #   ~/beepo voices          hear all the voices
 #   ~/beepo voice-speed     time how fast each voice engine talks on this Pi
+#   ~/beepo online          use Claude online as the brain (costs money; ~/beepo online off goes back to local)
 #   ~/beepo piper           switch to the faster Piper voice (~/beepo piper off to go back to Kokoro)
 #   ~/beepo bible           (re)build the King James Bible database
 #   ~/beepo check           check the setup
@@ -55,6 +56,25 @@ case "$CMD" in
   voices)     exec bash "$DIR/voices.sh" ;;
   bible)      exec "$PY" "$DIR/beepo_bible.py" build ;;
   voice-speed) exec "$PY" "$DIR/voice_speed.py" ;;
+  online)
+    touch ~/.beepo.env; chmod 600 ~/.beepo.env
+    sed -i '/^BRAIN=/d' ~/.beepo.env
+    if [ "$2" = off ]; then
+      echo "BRAIN=local" >> ~/.beepo.env
+      echo "Beepo uses the local brain again (free, works offline)."
+    else
+      "$PY" -m pip install -q anthropic || exit 1
+      if ! grep -q '^ANTHROPIC_API_KEY=' ~/.beepo.env; then
+        echo "Paste your Claude API key (from platform.claude.com, starts with sk-ant-). It stays only on this Pi."
+        read -rs KEY; echo
+        [ -n "$KEY" ] || { echo "No key, nothing changed."; exit 1; }
+        echo "ANTHROPIC_API_KEY=$KEY" >> ~/.beepo.env
+      fi
+      echo "BRAIN=claude" >> ~/.beepo.env
+      echo "Beepo now asks Claude online (the local brain answers if the internet or key fails)."
+      echo "This is billed to your Claude API account. Turn it off with:  ~/beepo online off"
+    fi
+    systemctl --user is-active -q beepo 2>/dev/null && systemctl --user restart beepo && echo "(restarted the background Beepo)" ;;
   piper)
     touch ~/.beepo.env
     sed -i '/^TTS=/d' ~/.beepo.env
@@ -111,5 +131,5 @@ UNIT
     echo "No Beepo log yet. Restart the background Beepo so it starts one:  ~/beepo stop; ~/beepo start"
     echo "Its status right now:"
     systemctl --user --no-pager status beepo 2>&1 | head -15 ;;
-  *)          sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *)          sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//' ;;
 esac

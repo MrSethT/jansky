@@ -9,6 +9,7 @@ Brain: any Ollama-style chat server. Today: Ollama on the CPU. With the AI HAT+ 
 Voice: Kokoro on the CPU (or Piper, faster: TTS=piper), played with aplay. Sentences are made while
        the last one plays; a long first sentence is split at a comma; "Hmm." covers the thinking time.
 
+Online brain: BRAIN=claude uses Claude (ANTHROPIC_API_KEY, ONLINE_MODEL, ONLINE_EFFORT); falls back to local.
 Talk-over: BARGE_IN=1 (needs the echo-cancel setup), BARGE_S, BARGE_VAD.
 Wake word: WAKE_BOOST, WAKE_THRESHOLD, WAKE_STT (1 = speech-to-text backup on). Tune live with --wake-tune.
 Voice speed: TTS (kokoro or piper), PIPER_VOICE, TTS_SPEED, FILLER (0 = no "Hmm."), DEBUG_TTS=1 shows timings.
@@ -51,6 +52,10 @@ STT_DIR = BEEPO / f"sherpa-onnx-moonshine-{os.environ.get('STT', 'base')}-en-int
 
 LLM_URL = os.environ.get("LLM_URL", "http://localhost:11434")
 LLM_MODEL = os.environ.get("LLM_MODEL", "gemma3:1b")
+BRAIN = os.environ.get("BRAIN", "local")                    # local (Ollama) or claude (online; needs ANTHROPIC_API_KEY)
+ONLINE_MODEL = os.environ.get("ONLINE_MODEL", "claude-opus-5-5")
+ONLINE_EFFORT = os.environ.get("ONLINE_EFFORT", "low")      # low = quickest answers
+ONLINE_TIMEOUT = float(os.environ.get("ONLINE_TIMEOUT", "20"))
 VOICE = os.environ.get("VOICE", "bm_fable")
 TTS = os.environ.get("TTS", "kokoro")                       # kokoro (nicest) or piper (much faster; run ~/beepo piper once)
 PIPER_VOICE = os.environ.get("PIPER_VOICE", "en_GB-alan-medium")
@@ -377,18 +382,19 @@ def _named(first, after, greet, strict=False):
 class Brain:
     def __init__(self):
         self.history = []
+        self.claude = None
 
     def warm_up(self):
         """Load the model and read the system prompt now, in the background, so the first answer is quick."""
         def go():
             try:
-                for _ in self.think("Hi!", remember=False):
+                for _ in self.think("Hi!", remember=False, local=True):  # (the local brain is the backup)
                     pass
             except OSError as e:
                 log("brain warm-up failed:", e)
         threading.Thread(target=go, daemon=True).start()
 
-    def think(self, text, verses=None, cancel=None, remember=True):
+    def think(self, text, verses=None, cancel=None, remember=True, local=False):
         """Streams the reply, one sentence at a time. verses: real Bible text to answer from."""
         now = datetime.datetime.now()
         # The system prompt never changes, so Ollama can reuse its work on it (much faster). The time goes last.
@@ -401,28 +407,23 @@ class Brain:
                          "words exactly and say where they're from, like John chapter 3 verse 16. Explain old "
                          "words simply. Never make up a verse. If these verses don't fit the question, ignore them."})
         msgs.append({"role": "user", "content": f"{text}\n(It is {spoken_time(now)}, {spoken_date(now)}.)"})
-        body = {"model": LLM_MODEL, "messages": msgs, "stream": True, "keep_alive": "24h",
-                "options": {"temperature": 0.7, "num_predict": 110, "num_ctx": 2048}}
-        if "qwen3" in LLM_MODEL:
-            body["think"] = False
-        req = urllib.request.Request(LLM_URL + "/api/chat", json.dumps(body).encode(),
-                                     {"Content-Type": "application/json"})
+        if BRAIN == "claude" and not local:
+            pieces = self._claude(msgs)
+        else:
+            pieces = self._ollama(msgs)
         spoken, buf, done = [], "", False
-        with urllib.request.urlopen(req, timeout=120) as r:
-            for line in r:
-                if done or (cancel is not None and cancel.is_set()):
+        for piece in pieces:
+            if done or (cancel is not None and cancel.is_set()):
+                break
+            buf += piece
+            while (m := re.search(r"[.!?](\s|$)", buf)) and len(buf[:m.end()].strip()) > 1:
+                sentence, buf = clean(buf[:m.end()]), buf[m.end():]
+                if sentence:
+                    spoken.append(sentence)
+                    yield sentence
+                if len(spoken) >= MAX_SENTENCES:  # small models ramble: stop after a few sentences
+                    done = True
                     break
-                if not line.strip():
-                    continue
-                buf += json.loads(line).get("message", {}).get("content", "")
-                while (m := re.search(r"[.!?](\s|$)", buf)) and len(buf[:m.end()].strip()) > 1:
-                    sentence, buf = clean(buf[:m.end()]), buf[m.end():]
-                    if sentence:
-                        spoken.append(sentence)
-                        yield sentence
-                    if len(spoken) >= MAX_SENTENCES:  # small models ramble: stop after a few sentences
-                        done = True
-                        break
         if not done and clean(buf):
             spoken.append(clean(buf))
             yield clean(buf)
@@ -430,6 +431,46 @@ class Brain:
         if remember:
             self.history += [{"role": "user", "content": text}, {"role": "assistant", "content": reply.strip()}]
         self.history = self.history[-2 * MAX_TURNS:]
+
+    def _ollama(self, msgs):
+        """The local brain: Ollama on the Pi (or the AI HAT later). Yields bits of text as they come."""
+        body = {"model": LLM_MODEL, "messages": msgs, "stream": True, "keep_alive": "24h",
+                "options": {"temperature": 0.7, "num_predict": 110, "num_ctx": 2048}}
+        if "qwen3" in LLM_MODEL:
+            body["think"] = False
+        req = urllib.request.Request(LLM_URL + "/api/chat", json.dumps(body).encode(),
+                                     {"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=120) as r:
+            for line in r:
+                if line.strip():
+                    yield json.loads(line).get("message", {}).get("content", "")
+
+    def _claude(self, msgs):
+        """The online brain: Claude, over the internet. If it can't be reached, the local brain answers instead."""
+        system = "\n\n".join(m["content"] for m in msgs if m["role"] == "system")
+        chat = [m for m in msgs if m["role"] != "system"]
+        got_any = False
+        try:
+            import anthropic
+            if self.claude is None:
+                self.claude = anthropic.Anthropic(timeout=ONLINE_TIMEOUT, max_retries=1)
+            with self.claude.beta.messages.stream(
+                    model=ONLINE_MODEL, max_tokens=2000, system=system, messages=chat,
+                    output_config={"effort": ONLINE_EFFORT},
+                    betas=["server-side-fallback-2026-07-01"], fallbacks="default") as stream:
+                for text in stream.text_stream:
+                    got_any = True
+                    yield text
+                if stream.get_final_message().stop_reason == "refusal" and not got_any:
+                    yield "I can't help with that one. Maybe ask a grown-up."
+                    got_any = True
+            return
+        except Exception as e:  # no internet, no key, out of credit...: never leave Parker without an answer
+            if got_any:
+                log("(Claude stopped part way:", e, ")")
+                return
+            log(f"(Claude didn't answer: {e}. Using the local brain {LLM_MODEL}.)")
+        yield from self._ollama(msgs)
 
 
 LATEX = {r"\times": " times ", r"\cdot": " times ", r"\div": " divided by ", r"\pm": " plus or minus ",
@@ -889,7 +930,7 @@ def main():
         return wake_train()
     if "--wake-tune" in sys.argv:
         return wake_tune()
-    log(f"Loading (brain {LLM_MODEL} at {LLM_URL}, voice {PIPER_VOICE if TTS == 'piper' else VOICE})...")
+    log(f"Loading (brain {ONLINE_MODEL + ' online, backup ' if BRAIN == 'claude' else ''}{LLM_MODEL} at {LLM_URL}, voice {PIPER_VOICE if TTS == 'piper' else VOICE})...")
     max_volume()
     voice, brain = Voice(), Brain()
     brain.warm_up()
