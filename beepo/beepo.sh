@@ -10,6 +10,9 @@
 #   ~/beepo wake-tune       see live what Beepo hears, to tune "Hey Beepo" (nothing is spoken)
 #   ~/beepo voices          hear all the voices
 #   ~/beepo voice-speed     time how fast each voice engine talks on this Pi
+#   ~/beepo drive-setup     wheels-up test of the treads (do this first, tracks off the table!)
+#   ~/beepo drive           drive with the keyboard: w a s d, space stops, q quits
+#   ~/beepo stop-motors     stop the treads right now
 #   ~/beepo online          use Claude online as the brain (costs money; ~/beepo online off goes back to local)
 #   ~/beepo piper           switch to the faster Piper voice (~/beepo piper off to go back to Kokoro)
 #   ~/beepo bible           (re)build the King James Bible database
@@ -56,6 +59,11 @@ case "$CMD" in
   voices)     exec bash "$DIR/voices.sh" ;;
   bible)      exec "$PY" "$DIR/beepo_bible.py" build ;;
   voice-speed) exec "$PY" "$DIR/voice_speed.py" ;;
+  drive-setup) "$PY" -c "import smbus2" 2>/dev/null || "$PY" -m pip install -q smbus2 || exit 1
+              "$PY" "$DIR/beepo_drive.py" setup
+              systemctl --user is-active -q beepo 2>/dev/null && systemctl --user restart beepo && echo "(restarted the background Beepo)" ;;
+  drive)      exec "$PY" "$DIR/beepo_drive.py" keyboard ;;
+  stop-motors) exec "$PY" "$DIR/beepo_drive.py" stop ;;
   online)
     touch ~/.beepo.env; chmod 600 ~/.beepo.env
     sed -i '/^BRAIN=/d' ~/.beepo.env
@@ -108,6 +116,8 @@ After=pipewire.service wireplumber.service sound.target
 # Wait (up to a minute) for the Ollama brain to be ready after boot.
 ExecStartPre=/bin/sh -c 'for i in \$(seq 60); do curl -fs http://localhost:11434/ >/dev/null && exit 0; sleep 1; done; exit 0'
 ExecStart=$DIR/beepo.sh
+# If Beepo stops or crashes, make sure the treads stop too.
+ExecStopPost=-$DIR/beepo.sh stop-motors
 Restart=on-failure
 RestartSec=5
 Environment=PYTHONUNBUFFERED=1
@@ -131,5 +141,5 @@ UNIT
     echo "No Beepo log yet. Restart the background Beepo so it starts one:  ~/beepo stop; ~/beepo start"
     echo "Its status right now:"
     systemctl --user --no-pager status beepo 2>&1 | head -15 ;;
-  *)          sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *)          sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//' ;;
 esac

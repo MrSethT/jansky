@@ -37,6 +37,7 @@ import sherpa_onnx
 import soundfile as sf
 from kokoro_onnx import Kokoro
 
+import beepo_drive
 import beepo_voicematch
 
 try:  # the King James Bible on the Pi (beepo_bible.py), if it's set up
@@ -132,6 +133,9 @@ def system_prompt():
     except ValueError:
         birthday = "a day only grown-ups know"
     text = PERSONA.replace("{child}", CHILD).replace("{age}", child_age()).replace("{birthday}", birthday)
+    if DRIVER:  # moving is done by code when asked ("go forward", "go exploring"), not by the AI
+        text = text.replace("can't move or see yet", "can drive on your treads when asked (go forward, turn, go "
+                            "exploring), but can't see yet")
     if not BIRTHDAY:  # no birthday set: drop that part rather than say something odd
         text = text.replace(f" {CHILD} was born on {birthday}, so is {child_age()} now.", f" {CHILD} is {AGE}.")
     return text
@@ -715,9 +719,18 @@ class Voice:
 
 # ---------- main ----------
 
+DRIVER = None  # the treads (beepo_drive.Driver), if DRIVE=1 and the motor board answers
+
 def answer(brain, voice, text, cancel=None, wait=True):
     max_volume()
     t0, first = time.time(), None
+    moved = DRIVER.command(text) if DRIVER else None
+    if moved:  # "go forward", "turn left", "go exploring", "stop": done by code, straight away
+        log("Beepo:", moved)
+        voice.say(moved)
+        if wait:
+            voice.wait()
+        return
     quick = quick_answer(text)
     if quick:  # time and date come from the Pi's clock, never from the AI's guess
         log("Beepo:", quick)
@@ -800,6 +813,9 @@ def talk_over(ears, brain, voice):
         if said is None:
             continue
         log("(woke up)", said)
+        if DRIVER and DRIVER.moving():  # "Hey Beepo" always stops the treads first
+            DRIVER.stop()
+            log("(stopped driving)")
         if not said:
             voice.tone(True)
             voice.wait()
@@ -821,6 +837,8 @@ def talk_over(ears, brain, voice):
                 voice.wait()
                 break
             if re.fullmatch(r"\W*(okay |ok )?(stop|be quiet|quiet|shush|shh+|hush)\W*", text or "", re.I):
+                if DRIVER:
+                    DRIVER.stop()
                 wait_s, lead_in = FOLLOW_UP_S, []  # "stop" just stops Beepo; it's not a question
                 continue
             cancel = threading.Event()
@@ -932,6 +950,10 @@ def main():
         return wake_tune()
     log(f"Loading (brain {ONLINE_MODEL + ' online, backup ' if BRAIN == 'claude' else ''}{LLM_MODEL} at {LLM_URL}, voice {PIPER_VOICE if TTS == 'piper' else VOICE})...")
     max_volume()
+    global DRIVER
+    DRIVER = beepo_drive.connect()
+    if DRIVER:
+        log("Treads ready.")
     voice, brain = Voice(), Brain()
     brain.warm_up()
     if "--type" in sys.argv:
@@ -954,6 +976,9 @@ def main():
         if said is None:
             continue
         log("(woke up)", said)
+        if DRIVER and DRIVER.moving():  # "Hey Beepo" always stops the treads first
+            DRIVER.stop()
+            log("(stopped driving)")
         mic.stop()
         if not said:
             voice.tone(True)
@@ -974,6 +999,9 @@ def main():
             log(f"{CHILD}:", text or "(couldn't make it out)")
             if not text:
                 voice.say("Sorry, I didn't catch that. Can you say it again?")
+                voice.wait()
+            elif DRIVER and DRIVER.command(text) == "Stopped.":
+                voice.say("Stopped.")
                 voice.wait()
             elif re.search(r"\b(bye|goodbye|good night|that's all|stop)\b", text, re.I):
                 voice.say(f"Okay! Bye {CHILD}!")

@@ -25,6 +25,9 @@ speech-to-text models in `~/jansky-v2/models/beepo` (see `beepo-chat-setup.md` i
 | `~/beepo wake-tune` | Shows the mic level and what Beepo hears, live, to tune "Hey Beepo". |
 | `~/beepo voices` | Hear every voice. |
 | `~/beepo voice-speed` | Times how fast each voice engine talks on this Pi, and plays a sample. |
+| `~/beepo drive-setup` | Wheels-up test of the treads: finds which motor is which and which way is forward. Do this first. |
+| `~/beepo drive` | Drive with the keyboard (w a s d, space stops, q quits). |
+| `~/beepo stop-motors` | Stop the treads right now. |
 | `~/beepo online` | Use Claude online as the brain (billed to your Claude API account; off by default). `~/beepo online off` goes back to the free local brain. |
 | `~/beepo piper` | Switch to the faster Piper voice (`~/beepo piper off` goes back to Kokoro). |
 | `~/beepo bible` | Build the King James Bible database. |
