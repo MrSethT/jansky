@@ -159,11 +159,14 @@ def test():
     t0 = time.time()
     msgs = [{"role": "system", "content": "You are Beepo, a friendly robot. Answer in one or two short sentences."},
             {"role": "user", "content": "Why is the sky blue?"}]
-    out = ""
+    out, first = "", None
     for piece in hat.chat(msgs, 120, lambda: False):
+        first = first or time.time() - t0
         out += piece
         print(piece, end="", flush=True)
-    print(f"\n({time.time() - t0:.1f} s)")
+    total = time.time() - t0
+    print(f"\n(first words after {first or 0:.1f} s, whole answer {total:.1f} s. Beepo starts talking as soon as"
+          " the first sentence is done, and only says up to 3 sentences.)")
     if hat.stt:
         import numpy as np
         print("Whisper loaded. (It gets a real test when you talk to Beepo.)")
