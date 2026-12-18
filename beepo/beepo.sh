@@ -118,9 +118,16 @@ UNIT
       llama)   NAME=Llama3.2-1B-Instruct ;;
       qwen3)   NAME=Qwen3-1.7B-Instruct ;;
       qwen2.5) NAME=Qwen2.5-1.5B-Instruct ;;
+      gemma)   NAME=Gemma4-E2B-Instruct
+               have=$(dpkg-query -W -f='${Version}' hailort 2>/dev/null)
+               if dpkg --compare-versions "${have:-0}" lt 5.4.0; then
+                 echo "Gemma 4 E2B needs HailoRT 5.4 or newer on the HAT; this Pi has ${have:-none}. Nothing changed."
+                 exit 1
+               fi ;;
       *) echo "Now: ${HAT_BRAIN:-qwen3}.  Pick one:  ~/beepo brain llama   (Llama 3.2 1B, about twice as fast)"
          echo "                        ~/beepo brain qwen3   (Qwen3 1.7B, the first one)"
-         echo "                        ~/beepo brain qwen2.5 (Qwen2.5 1.5B)"; exit ;;
+         echo "                        ~/beepo brain qwen2.5 (Qwen2.5 1.5B)"
+         echo "                        ~/beepo brain gemma   (Gemma 4 E2B, needs HailoRT 5.4+)"; exit ;;
     esac
     HEF=~/jansky-v2/models/$NAME.hef
     if [ ! -s "$HEF" ]; then
