@@ -1072,7 +1072,7 @@ def main():
         return wake_train()
     if "--wake-tune" in sys.argv:
         return wake_tune()
-    local = "Qwen3 1.7B on the AI HAT" if LLM_URL.rstrip("/").endswith(":8000") else LLM_MODEL
+    local = f"{os.environ.get('HAT_BRAIN', 'qwen3')} on the AI HAT" if LLM_URL.rstrip("/").endswith(":8000") else LLM_MODEL
     log(f"Loading (brain {ONLINE_MODEL + ' online, backup ' if BRAIN == 'claude' else ''}{local} at {LLM_URL}, ears {EARS}, voice {PIPER_VOICE if TTS == 'piper' else VOICE})...")
     max_volume()
     global DRIVER

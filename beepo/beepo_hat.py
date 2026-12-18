@@ -25,13 +25,16 @@ from pathlib import Path
 import os
 
 MODELS = Path(os.environ.get("MODELS", Path.home() / "jansky-v2" / "models"))
-LLM_HEF = MODELS / "Qwen3-1.7B-Instruct.hef"
+HAT_BRAINS = {"qwen3": "Qwen3-1.7B-Instruct", "llama": "Llama3.2-1B-Instruct", "qwen2.5": "Qwen2.5-1.5B-Instruct"}
+HAT_BRAIN = os.environ.get("HAT_BRAIN", "qwen3")    # pick with:  ~/beepo brain llama | qwen3 | qwen2.5
+LLM_NAME = HAT_BRAINS.get(HAT_BRAIN, HAT_BRAIN)
+LLM_HEF = MODELS / f"{LLM_NAME}.hef"
 WHISPER_HEF = MODELS / "Whisper-Small.hef"
 PORT = int(os.environ.get("HAT_PORT", "8000"))
 CONTEXT_RESET_TOKENS = 1000  # Qwen3 on the HAT holds 2048; a small model gets muddled well before that
 # Qwen's non-thinking sampling plus a strong frequency penalty: without it the 4-bit model loops (from jansky).
 SAMPLING = dict(temperature=0.7, top_p=0.8, top_k=20, frequency_penalty=1.0)
-STOP_TOKENS = ("<|im_end|>", "<|endoftext|>")
+STOP_TOKENS = ("<|im_end|>", "<|endoftext|>", "<|eot_id|>", "<|end_of_text|>", "<|eom_id|>")
 # Words a 10-year-old asks Beepo about, to steer Whisper away from look-alikes ("cheater" for cheetah).
 WHISPER_PROMPT = os.environ.get("WHISPER_PROMPT", "Hey Beepo. A kid asks a robot questions about animals like "
                                 "cheetahs, sharks, dinosaurs and dragons, space and planets, the Bible, Jesus, "
@@ -54,7 +57,7 @@ class Hat:
         self.system = None
         self.turns = []  # the questions the HAT's memory holds right now
         self.prompt_kw = self._find_prompt_option() if self.stt else None
-        log(f"HAT ready in {time.time() - t0:.0f} s (brain Qwen3 1.7B, ears {'Whisper Small' if self.stt else 'none'})")
+        log(f"HAT ready in {time.time() - t0:.0f} s (brain {LLM_NAME}, ears {'Whisper Small' if self.stt else 'none'})")
 
     def chat(self, messages, max_tokens, cancelled):
         """Yields reply text. messages: Ollama-style list, with the system prompt first."""

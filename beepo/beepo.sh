@@ -16,6 +16,7 @@
 #   ~/beepo hat-setup       install the AI HAT+ 2 software and models (once)
 #   ~/beepo hat-test        check the HAT works (asks it one question)
 #   ~/beepo hat-on          use the HAT for Beepo's brain and ears   (~/beepo hat-off goes back to the CPU)
+#   ~/beepo brain llama     pick the HAT's brain: llama (Llama 3.2 1B, fastest), qwen3 (Qwen3 1.7B), qwen2.5
 #   ~/beepo online          use Claude online as the brain (costs money; ~/beepo online off goes back to local)
 #   ~/beepo piper-voices    hear the Piper voices and pick one
 #   ~/beepo piper           switch to the faster Piper voice (~/beepo piper off to go back to Kokoro)
@@ -112,6 +113,33 @@ UNIT
     sed -i '/^LLM_URL=/d; /^EARS=/d' ~/.beepo.env
     echo "Beepo uses the CPU brain (${LLM_MODEL:-gemma3:1b} on Ollama) and Moonshine ears again."
     systemctl --user is-active -q beepo 2>/dev/null && systemctl --user restart beepo && echo "(restarted the background Beepo)" ;;
+  brain)
+    case "$2" in
+      llama)   NAME=Llama3.2-1B-Instruct ;;
+      qwen3)   NAME=Qwen3-1.7B-Instruct ;;
+      qwen2.5) NAME=Qwen2.5-1.5B-Instruct ;;
+      *) echo "Now: ${HAT_BRAIN:-qwen3}.  Pick one:  ~/beepo brain llama   (Llama 3.2 1B, about twice as fast)"
+         echo "                        ~/beepo brain qwen3   (Qwen3 1.7B, the first one)"
+         echo "                        ~/beepo brain qwen2.5 (Qwen2.5 1.5B)"; exit ;;
+    esac
+    HEF=~/jansky-v2/models/$NAME.hef
+    if [ ! -s "$HEF" ]; then
+      echo "Downloading $NAME for the HAT (1-2 GB)..."
+      ok=0
+      for v in 5.3.0 5.5.0; do
+        curl -fL --retry 3 -C - -o "$HEF.part" "https://dev-public.hailo.ai/v$v/blob/$NAME.hef" && { mv "$HEF.part" "$HEF"; ok=1; break; }
+        rm -f "$HEF.part"
+      done
+      [ "$ok" = 1 ] || { echo "Couldn't download $NAME. Nothing changed."; exit 1; }
+    fi
+    touch ~/.beepo.env; sed -i '/^HAT_BRAIN=/d' ~/.beepo.env; echo "HAT_BRAIN=$2" >> ~/.beepo.env
+    echo "Beepo's HAT brain is now $NAME. Back to the first one:  ~/beepo brain qwen3"
+    if systemctl --user is-enabled -q beepo-hat 2>/dev/null; then
+      systemctl --user restart beepo-hat; systemctl --user is-active -q beepo && systemctl --user restart beepo
+      echo "(restarted; the HAT takes about half a minute to load it. Watch: ~/beepo log)"
+    else
+      echo "Turn the HAT on for Beepo with:  ~/beepo hat-on"
+    fi ;;
   wait-brain)  # used at boot: wait (up to 3 minutes) for the brain to answer
     for i in $(seq 180); do curl -fs "${LLM_URL:-http://localhost:11434}/" >/dev/null && exit 0; sleep 1; done; exit 0 ;;
   online)
@@ -195,5 +223,5 @@ UNIT
     echo "No Beepo log yet. Restart the background Beepo so it starts one:  ~/beepo stop; ~/beepo start"
     echo "Its status right now:"
     systemctl --user --no-pager status beepo 2>&1 | head -15 ;;
-  *)          sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *)          sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//' ;;
 esac

@@ -31,6 +31,7 @@ speech-to-text models in `~/jansky-v2/models/beepo` (see `beepo-chat-setup.md` i
 | `~/beepo hat-setup` | Install the AI HAT+ 2 software and models (once; about 3.3 GB). |
 | `~/beepo hat-test` | Check the HAT works by asking it one question. |
 | `~/beepo hat-on` | Use the HAT for the brain (Qwen3) and ears (Whisper). `~/beepo hat-off` goes back to the CPU. |
+| `~/beepo brain llama` | Pick the HAT brain: `llama` (Llama 3.2 1B, fastest), `qwen3` (Qwen3 1.7B), `qwen2.5`. |
 | `~/beepo online` | Use Claude online as the brain (billed to your Claude API account; off by default). `~/beepo online off` goes back to the free local brain. |
 | `~/beepo piper-voices` | Hear 10 Piper voices and pick one (`~/beepo piper-voices 3` picks number 3 straight away). |
 | `~/beepo piper` | Switch to the faster Piper voice (`~/beepo piper off` goes back to Kokoro). |
