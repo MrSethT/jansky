@@ -28,6 +28,9 @@ speech-to-text models in `~/jansky-v2/models/beepo` (see `beepo-chat-setup.md` i
 | `~/beepo drive-setup` | Wheels-up test of the treads: finds which motor is which and which way is forward. Do this first. |
 | `~/beepo drive` | Drive with the keyboard (w a s d, space stops, q quits). |
 | `~/beepo stop-motors` | Stop the treads right now. |
+| `~/beepo hat-setup` | Install the AI HAT+ 2 software and models (once; about 3.3 GB). |
+| `~/beepo hat-test` | Check the HAT works by asking it one question. |
+| `~/beepo hat-on` | Use the HAT for the brain (Qwen3) and ears (Whisper). `~/beepo hat-off` goes back to the CPU. |
 | `~/beepo online` | Use Claude online as the brain (billed to your Claude API account; off by default). `~/beepo online off` goes back to the free local brain. |
 | `~/beepo piper` | Switch to the faster Piper voice (`~/beepo piper off` goes back to Kokoro). |
 | `~/beepo bible` | Build the King James Bible database. |

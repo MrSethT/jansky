@@ -13,6 +13,9 @@
 #   ~/beepo drive-setup     wheels-up test of the treads (do this first, tracks off the table!)
 #   ~/beepo drive           drive with the keyboard: w a s d, space stops, q quits
 #   ~/beepo stop-motors     stop the treads right now
+#   ~/beepo hat-setup       install the AI HAT+ 2 software and models (once)
+#   ~/beepo hat-test        check the HAT works (asks it one question)
+#   ~/beepo hat-on          use the HAT for Beepo's brain and ears   (~/beepo hat-off goes back to the CPU)
 #   ~/beepo online          use Claude online as the brain (costs money; ~/beepo online off goes back to local)
 #   ~/beepo piper           switch to the faster Piper voice (~/beepo piper off to go back to Kokoro)
 #   ~/beepo bible           (re)build the King James Bible database
@@ -64,6 +67,43 @@ case "$CMD" in
               systemctl --user is-active -q beepo 2>/dev/null && systemctl --user restart beepo && echo "(restarted the background Beepo)" ;;
   drive)      exec "$PY" "$DIR/beepo_drive.py" keyboard ;;
   stop-motors) exec "$PY" "$DIR/beepo_drive.py" stop ;;
+  hat-setup)  exec bash "$DIR/hat-setup.sh" ;;
+  hat-test)
+    for s in beepo beepo-hat; do systemctl --user is-active -q $s 2>/dev/null && systemctl --user stop $s && echo "(stopped $s for the test; ~/beepo start brings it back)"; done
+    exec "$PY" "$DIR/beepo_hat.py" --test ;;
+  hat-server) exec "$PY" "$DIR/beepo_hat.py" ;;
+  hat-on)
+    mkdir -p ~/.config/systemd/user
+    cat > ~/.config/systemd/user/beepo-hat.service <<UNIT
+[Unit]
+Description=Beepo's AI HAT+ 2 brain and ears
+Before=beepo.service
+
+[Service]
+ExecStart=$DIR/beepo.sh hat-server
+Restart=on-failure
+RestartSec=5
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=default.target
+UNIT
+    touch ~/.beepo.env; sed -i '/^LLM_URL=/d; /^EARS=/d' ~/.beepo.env
+    printf 'LLM_URL=http://localhost:8000\nEARS=hat\n' >> ~/.beepo.env
+    systemctl --user daemon-reload
+    systemctl --user enable --now beepo-hat
+    echo "The HAT server is starting (loading the models takes about a minute)."
+    echo "Beepo now thinks with Qwen3 and listens with Whisper on the HAT. Back to the CPU:  ~/beepo hat-off"
+    if systemctl --user is-enabled -q beepo 2>/dev/null; then
+      "$0" autostart >/dev/null; systemctl --user restart beepo; echo "(restarted the background Beepo; it waits for the HAT)"
+    fi ;;
+  hat-off)
+    systemctl --user disable --now beepo-hat 2>/dev/null
+    sed -i '/^LLM_URL=/d; /^EARS=/d' ~/.beepo.env
+    echo "Beepo uses the CPU brain (${LLM_MODEL:-gemma3:1b} on Ollama) and Moonshine ears again."
+    systemctl --user is-active -q beepo 2>/dev/null && systemctl --user restart beepo && echo "(restarted the background Beepo)" ;;
+  wait-brain)  # used at boot: wait (up to 3 minutes) for the brain to answer
+    for i in $(seq 180); do curl -fs "${LLM_URL:-http://localhost:11434}/" >/dev/null && exit 0; sleep 1; done; exit 0 ;;
   online)
     touch ~/.beepo.env; chmod 600 ~/.beepo.env
     sed -i '/^BRAIN=/d' ~/.beepo.env
@@ -113,8 +153,8 @@ Description=Beepo the robot
 After=pipewire.service wireplumber.service sound.target
 
 [Service]
-# Wait (up to a minute) for the Ollama brain to be ready after boot.
-ExecStartPre=/bin/sh -c 'for i in \$(seq 60); do curl -fs http://localhost:11434/ >/dev/null && exit 0; sleep 1; done; exit 0'
+# Wait (up to 3 minutes) for the brain (Ollama or the HAT) to be ready after boot.
+ExecStartPre=$DIR/beepo.sh wait-brain
 ExecStart=$DIR/beepo.sh
 # If Beepo stops or crashes, make sure the treads stop too.
 ExecStopPost=-$DIR/beepo.sh stop-motors
@@ -141,5 +181,5 @@ UNIT
     echo "No Beepo log yet. Restart the background Beepo so it starts one:  ~/beepo stop; ~/beepo start"
     echo "Its status right now:"
     systemctl --user --no-pager status beepo 2>&1 | head -15 ;;
-  *)          sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *)          sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//' ;;
 esac

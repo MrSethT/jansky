@@ -53,6 +53,8 @@ STT_DIR = BEEPO / f"sherpa-onnx-moonshine-{os.environ.get('STT', 'base')}-en-int
 
 LLM_URL = os.environ.get("LLM_URL", "http://localhost:11434")
 LLM_MODEL = os.environ.get("LLM_MODEL", "gemma3:1b")
+EARS = os.environ.get("EARS", "moonshine")                  # moonshine (CPU) or hat (Whisper on the AI HAT+ 2)
+HAT_URL = os.environ.get("HAT_URL", "http://localhost:8000")
 BRAIN = os.environ.get("BRAIN", "local")                    # local (Ollama) or claude (online; needs ANTHROPIC_API_KEY)
 ONLINE_MODEL = os.environ.get("ONLINE_MODEL", "claude-opus-5-5")
 ONLINE_EFFORT = os.environ.get("ONLINE_EFFORT", "low")      # low = quickest answers
@@ -333,6 +335,18 @@ class Ears:
             if not talking and time.time() - start > wait_s:
                 return None
         return None
+
+    def hear(self, audio):
+        """Speech to text for what Parker says to Beepo: Whisper on the AI HAT if EARS=hat, else Moonshine."""
+        if EARS == "hat":
+            try:
+                req = urllib.request.Request(HAT_URL + "/api/transcribe", np.asarray(audio, np.float32).tobytes(),
+                                             {"Content-Type": "application/octet-stream"})
+                with urllib.request.urlopen(req, timeout=20) as r:
+                    return json.loads(r.read())["text"].strip()
+            except OSError as e:
+                log(f"(HAT ears didn't answer: {e}. Using Moonshine.)")
+        return self.transcribe(audio)
 
     def transcribe(self, audio):
         s = self.stt.create_stream()
@@ -830,7 +844,7 @@ def talk_over(ears, brain, voice):
                     voice.tone(False)
                     voice.wait()
                     break
-                text = ears.transcribe(audio)
+                text = ears.hear(audio)
             log(f"{CHILD}:", text or "(couldn't make it out)")
             if re.search(r"\b(bye|goodbye|good night|that's all)\b", text or "", re.I):
                 voice.say(f"Okay! Bye {CHILD}!")
@@ -995,7 +1009,7 @@ def main():
                     voice.tone(False)
                     voice.wait()
                     break
-                text = ears.transcribe(audio)
+                text = ears.hear(audio)
             log(f"{CHILD}:", text or "(couldn't make it out)")
             if not text:
                 voice.say("Sorry, I didn't catch that. Can you say it again?")
