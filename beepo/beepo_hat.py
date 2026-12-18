@@ -120,7 +120,7 @@ class Handler(BaseHTTPRequestHandler):
         data = self.rfile.read(n)
         if self.path == "/api/transcribe":
             import numpy as np
-            audio = np.frombuffer(data, dtype=np.float32)
+            audio = np.frombuffer(data, dtype=np.float32).copy()  # HailoRT needs a writeable array
             t0 = time.time()
             text = HAT.transcribe(audio)
             log(f"heard ({time.time() - t0:.1f} s): {text!r}")

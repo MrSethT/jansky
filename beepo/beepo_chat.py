@@ -429,17 +429,25 @@ class Brain:
             pieces = self._claude(msgs)
         else:
             pieces = self._ollama(msgs)
-        spoken, buf, done = [], "", False
+        spoken, buf, done, sentences = [], "", False, 0
         for piece in pieces:
             if done or (cancel is not None and cancel.is_set()):
                 break
             buf += piece
+            if not spoken:  # start talking at the first comma or dash, not the end of a long first sentence
+                m = re.search(r"[,;:\u2014\u2013](\s|(?=\w))", buf)
+                if m and len(buf[:m.start()].split()) >= 4 and not re.search(r"[.!?](\s|$)", buf[:m.start()]):
+                    chunk, buf = clean(buf[:m.end()]), buf[m.end():]
+                    if chunk:
+                        spoken.append(chunk)
+                        yield chunk
             while (m := re.search(r"[.!?](\s|$)", buf)) and len(buf[:m.end()].strip()) > 1:
                 sentence, buf = clean(buf[:m.end()]), buf[m.end():]
                 if sentence:
                     spoken.append(sentence)
                     yield sentence
-                if len(spoken) >= MAX_SENTENCES:  # small models ramble: stop after a few sentences
+                sentences += 1
+                if sentences >= MAX_SENTENCES:  # small models ramble: stop after a few sentences
                     done = True
                     break
         if not done and clean(buf):
