@@ -17,6 +17,7 @@
 #   ~/beepo hat-test        check the HAT works (asks it one question)
 #   ~/beepo hat-on          use the HAT for Beepo's brain and ears   (~/beepo hat-off goes back to the CPU)
 #   ~/beepo online          use Claude online as the brain (costs money; ~/beepo online off goes back to local)
+#   ~/beepo piper-voices    hear the Piper voices and pick one
 #   ~/beepo piper           switch to the faster Piper voice (~/beepo piper off to go back to Kokoro)
 #   ~/beepo bible           (re)build the King James Bible database
 #   ~/beepo check           check the setup
@@ -123,6 +124,9 @@ UNIT
       echo "This is billed to your Claude API account. Turn it off with:  ~/beepo online off"
     fi
     systemctl --user is-active -q beepo 2>/dev/null && systemctl --user restart beepo && echo "(restarted the background Beepo)" ;;
+  piper-voices)
+    "$PY" -c "import piper" 2>/dev/null || "$PY" -m pip install -q "piper-tts>=1.3" || exit 1
+    "$PY" "$DIR/piper_voices.py" "${@:2}" ;;
   piper)
     touch ~/.beepo.env
     sed -i '/^TTS=/d' ~/.beepo.env
@@ -181,5 +185,5 @@ UNIT
     echo "No Beepo log yet. Restart the background Beepo so it starts one:  ~/beepo stop; ~/beepo start"
     echo "Its status right now:"
     systemctl --user --no-pager status beepo 2>&1 | head -15 ;;
-  *)          sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *)          sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//' ;;
 esac

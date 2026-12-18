@@ -32,6 +32,7 @@ speech-to-text models in `~/jansky-v2/models/beepo` (see `beepo-chat-setup.md` i
 | `~/beepo hat-test` | Check the HAT works by asking it one question. |
 | `~/beepo hat-on` | Use the HAT for the brain (Qwen3) and ears (Whisper). `~/beepo hat-off` goes back to the CPU. |
 | `~/beepo online` | Use Claude online as the brain (billed to your Claude API account; off by default). `~/beepo online off` goes back to the free local brain. |
+| `~/beepo piper-voices` | Hear 10 Piper voices and pick one (`~/beepo piper-voices 3` picks number 3 straight away). |
 | `~/beepo piper` | Switch to the faster Piper voice (`~/beepo piper off` goes back to Kokoro). |
 | `~/beepo bible` | Build the King James Bible database. |
 | `~/beepo autostart` | Start Beepo every time the Pi turns on (`~/beepo autostart off` to undo). |
