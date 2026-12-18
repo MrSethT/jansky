@@ -18,6 +18,7 @@
 #   ~/beepo hat-upgrade     newer HailoRT so the HAT can run Gemma 4 E2B   (~/beepo hat-upgrade back to undo)
 #   ~/beepo hat-on          use the HAT for Beepo's brain and ears   (~/beepo hat-off goes back to the CPU)
 #   ~/beepo brain llama     pick the HAT's brain: llama (Llama 3.2 1B, fastest), qwen3 (Qwen3 1.7B), qwen2.5
+#   ~/beepo memory          what Beepo remembers   (~/beepo memory forget <word>, ~/beepo memory clear)
 #   ~/beepo online          use Claude online as the brain (costs money; ~/beepo online off goes back to local)
 #   ~/beepo piper-voices    hear the Piper voices and pick one
 #   ~/beepo piper           switch to the faster Piper voice (~/beepo piper off to go back to Kokoro)
@@ -154,6 +155,7 @@ UNIT
     fi ;;
   wait-brain)  # used at boot: wait (up to 3 minutes) for the brain to answer
     for i in $(seq 180); do curl -fs "${LLM_URL:-http://localhost:11434}/" >/dev/null && exit 0; sleep 1; done; exit 0 ;;
+  memory)     exec "$PY" "$DIR/beepo_memory.py" "${@:2}" ;;
   online)
     touch ~/.beepo.env; chmod 600 ~/.beepo.env
     sed -i '/^BRAIN=/d' ~/.beepo.env
@@ -235,5 +237,5 @@ UNIT
     echo "No Beepo log yet. Restart the background Beepo so it starts one:  ~/beepo stop; ~/beepo start"
     echo "Its status right now:"
     systemctl --user --no-pager status beepo 2>&1 | head -15 ;;
-  *)          sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *)          sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//' ;;
 esac

@@ -38,6 +38,7 @@ import soundfile as sf
 from kokoro_onnx import Kokoro
 
 import beepo_drive
+import beepo_memory
 import beepo_voicematch
 
 try:  # the King James Bible on the Pi (beepo_bible.py), if it's set up
@@ -437,6 +438,11 @@ class Brain:
         # The system prompt never changes, so Ollama can reuse its work on it (much faster). The time goes last.
         msgs = [{"role": "system", "content": system_prompt()}]
         msgs += self.history
+        memories = MEMORY.recall(text) if (MEMORY and remember) else ""
+        if memories:
+            log("(remembering:", memories.replace("\n", " | ")[:200], ")")
+            msgs.append({"role": "system", "content": "Things you remember from earlier chats with " + CHILD +
+                         ". Use them only if they help with this question; never list them:\n" + memories})
         if verses:
             msgs.append({"role": "system", "content":
                          "Bible verses from the King James Version, looked up just now:\n" + verses + "\n"
@@ -481,6 +487,11 @@ class Brain:
             spoken.append(clean(buf))
             yield clean(buf)
         reply = " ".join(spoken)
+        if remember and MEMORY:
+            try:
+                MEMORY.save_talk(text, reply.strip())
+            except Exception as e:
+                log("(memory save failed:", e, ")")
         if remember:
             self.history += [{"role": "user", "content": text}, {"role": "assistant", "content": reply.strip()}]
         self.history = self.history[-2 * MAX_TURNS:]
@@ -843,6 +854,7 @@ class Voice:
 
 # ---------- main ----------
 
+MEMORY = None  # long-term memory (beepo_memory.Memory), unless MEMORY=0
 DRIVER = None  # the treads (beepo_drive.Driver), if DRIVE=1 and the motor board answers
 
 def answer(brain, voice, text, cancel=None, wait=True):
@@ -855,6 +867,17 @@ def answer(brain, voice, text, cancel=None, wait=True):
         if wait:
             voice.wait()
         return
+    remembered = MEMORY.command(text) if MEMORY else None
+    if remembered:  # "remember that...", "what do you remember about me?", "what did we talk about yesterday?"
+        log("Beepo:", remembered)
+        voice.say(remembered)
+        if wait:
+            voice.wait()
+        return
+    if MEMORY:
+        fact, _ = MEMORY.notice(text)  # "my favourite animal is the cheetah": saved quietly, then answered as usual
+        if fact:
+            log("(remembered:", fact, ")")
     quick = quick_answer(text)
     if quick:  # time and date come from the Pi's clock, never from the AI's guess
         log("Beepo:", quick)
@@ -1075,7 +1098,12 @@ def main():
     local = f"{os.environ.get('HAT_BRAIN', 'qwen3')} on the AI HAT" if LLM_URL.rstrip("/").endswith(":8000") else LLM_MODEL
     log(f"Loading (brain {ONLINE_MODEL + ' online, backup ' if BRAIN == 'claude' else ''}{local} at {LLM_URL}, ears {EARS}, voice {PIPER_VOICE if TTS == 'piper' else VOICE})...")
     max_volume()
-    global DRIVER
+    global DRIVER, MEMORY
+    if os.environ.get("MEMORY", "1") == "1":
+        try:
+            MEMORY = beepo_memory.Memory()
+        except Exception as e:
+            log("(memory not available:", e, ")")
     DRIVER = beepo_drive.connect()
     if DRIVER:
         log("Treads ready.")

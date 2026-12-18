@@ -33,6 +33,7 @@ speech-to-text models in `~/jansky-v2/models/beepo` (see `beepo-chat-setup.md` i
 | `~/beepo hat-on` | Use the HAT for the brain (Qwen3) and ears (Whisper). `~/beepo hat-off` goes back to the CPU. |
 | `~/beepo hat-upgrade` | Move the HAT to HailoRT 5.5 (or 5.4) so it can run Gemma 4 E2B; tests Qwen3 + Whisper first. `~/beepo hat-upgrade back` undoes it. |
 | `~/beepo brain llama` | Pick the HAT brain: `llama` (Llama 3.2 1B, fastest), `qwen3` (Qwen3 1.7B), `qwen2.5`. |
+| `~/beepo memory` | What Beepo remembers (facts about Parker, and past talks). `~/beepo memory forget <word>`, `~/beepo memory clear`. |
 | `~/beepo online` | Use Claude online as the brain (billed to your Claude API account; off by default). `~/beepo online off` goes back to the free local brain. |
 | `~/beepo piper-voices` | Hear 10 Piper voices and pick one (`~/beepo piper-voices 3` picks number 3 straight away). |
 | `~/beepo piper` | Switch to the faster Piper voice (`~/beepo piper off` goes back to Kokoro). |
