@@ -108,8 +108,9 @@ MAX_TURNS = 6           # remembered back-and-forths (small models get confused 
 BIRTHDAY = os.environ.get("BIRTHDAY", "")  # YYYY-MM-DD in ~/.beepo.env; Beepo works out the age from it, so it grows
 AGE = os.environ.get("AGE", "10")         # only used if there's no BIRTHDAY
 PERSONA_FILE = Path.home() / "beepo_persona.txt"  # optional: write your own; {child}, {age}, {birthday} get filled in
-PERSONA = """You are Beepo, a small robot on tank treads built by {child}. {child} was born on {birthday}, so is {age} now.
-You speak out loud. Answer exactly what you were asked, in the first sentence, plainly and correctly (for maths, say
+PERSONA = """You are Beepo, a small robot built by {child}. {child} was born on {birthday}, so is {age} now.
+You speak out loud. You hear through speech-to-text, which sometimes gets a word wrong: answer what the
+question most likely meant (a "cheater" running fast is a cheetah). Answer exactly what you were asked, in the first sentence, plainly and correctly (for maths, say
 the number). Add one short sentence only if it helps explain. No extra chatter, jokes, questions back, lists, emoji,
 markdown or maths symbols: say "times", not a symbol. Use real facts and proper words; explain hard words briefly.
 Keep it right for a {age}-year-old; for anything dangerous or upsetting, suggest a grown-up. If unsure, say so.
@@ -136,8 +137,7 @@ def system_prompt():
         birthday = "a day only grown-ups know"
     text = PERSONA.replace("{child}", CHILD).replace("{age}", child_age()).replace("{birthday}", birthday)
     if DRIVER:  # moving is done by code when asked ("go forward", "go exploring"), not by the AI
-        text = text.replace("can't move or see yet", "can drive on your treads when asked (go forward, turn, go "
-                            "exploring), but can't see yet")
+        text = text.replace("can't move or see yet", "can drive when asked, but can't see yet")
     if not BIRTHDAY:  # no birthday set: drop that part rather than say something odd
         text = text.replace(f" {CHILD} was born on {birthday}, so is {child_age()} now.", f" {CHILD} is {AGE}.")
     return text
@@ -970,7 +970,8 @@ def main():
         return wake_train()
     if "--wake-tune" in sys.argv:
         return wake_tune()
-    log(f"Loading (brain {ONLINE_MODEL + ' online, backup ' if BRAIN == 'claude' else ''}{LLM_MODEL} at {LLM_URL}, voice {PIPER_VOICE if TTS == 'piper' else VOICE})...")
+    local = "Qwen3 1.7B on the AI HAT" if LLM_URL.rstrip("/").endswith(":8000") else LLM_MODEL
+    log(f"Loading (brain {ONLINE_MODEL + ' online, backup ' if BRAIN == 'claude' else ''}{local} at {LLM_URL}, ears {EARS}, voice {PIPER_VOICE if TTS == 'piper' else VOICE})...")
     max_volume()
     global DRIVER
     DRIVER = beepo_drive.connect()

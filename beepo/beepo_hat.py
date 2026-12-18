@@ -181,7 +181,15 @@ def main():
             log(f"missing {f}. Run: ~/beepo hat-setup")
     if "--test" in sys.argv:
         return test()
-    HAT = Hat(whisper=os.environ.get("HAT_WHISPER", "1") == "1")
+    for attempt in range(15):  # after a restart the old server can hold the HAT for a few seconds
+        try:
+            HAT = Hat(whisper=os.environ.get("HAT_WHISPER", "1") == "1")
+            break
+        except Exception as e:
+            if attempt == 14:
+                raise
+            log(f"(HAT busy, trying again: {e})")
+            time.sleep(2)
     log(f"listening on http://127.0.0.1:{PORT}")
     ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
 
