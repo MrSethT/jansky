@@ -62,6 +62,7 @@ ONLINE_TIMEOUT = float(os.environ.get("ONLINE_TIMEOUT", "20"))
 VOICE = os.environ.get("VOICE", "bm_fable")
 TTS = os.environ.get("TTS", "kokoro")                       # kokoro (nicest) or piper (much faster; run ~/beepo piper once)
 PIPER_VOICE = os.environ.get("PIPER_VOICE", "en_GB-alan-medium")
+SPEECH_LEVEL = float(os.environ.get("SPEECH_LEVEL", "0.08"))  # loudness cap (RMS); Kokoro is ~0.075. Louder resets the speaker
 TTS_SPEED = float(os.environ.get("TTS_SPEED", "1.0"))       # 1.1 = talks a bit faster, and is made a bit faster
 FILLER = os.environ.get("FILLER", "1") == "1"               # say "Hmm." straight away while the brain thinks
 FILLERS = ["Hmm.", "Let me think.", "Okay."]
@@ -639,7 +640,7 @@ class Voice:
         self.gen, self.proc = 0, None  # gen goes up on stop(), so queued sentences are dropped
         self.cache = {}
         self.starts = collections.deque(maxlen=50)  # when each bit of speech began playing
-        self.rate = self.piper.config.sample_rate if self.engine == "piper" else 24000
+        self.rate = 24000
         self.fillers = [self.synth(f) for f in FILLERS] if FILLER else []
         threading.Thread(target=self._synth_loop, daemon=True).start()
         threading.Thread(target=self._play_loop, daemon=True).start()
@@ -664,7 +665,10 @@ class Voice:
             chunks = list(self.piper.synthesize(text, syn_config=self.piper_cfg))
             if not chunks:
                 return np.zeros(1, dtype=np.float32), 22050
-            out = np.concatenate([c.audio_float_array for c in chunks]).astype(np.float32), chunks[0].sample_rate
+            a, r = np.concatenate([c.audio_float_array for c in chunks]).astype(np.float32), chunks[0].sample_rate
+            if r != 24000:  # same rate as Kokoro, so the speaker sees one format
+                a = np.interp(np.arange(int(len(a) * 24000 / r)) * r / 24000, np.arange(len(a)), a).astype(np.float32)
+            out = a, 24000
         else:
             out = self.k.create(text, voice=VOICE, speed=TTS_SPEED, lang="en-gb" if VOICE.startswith("b") else "en-us")
         if len(text) <= 80:  # short things Beepo says again and again
@@ -740,6 +744,12 @@ class Voice:
                     a2 = np.interp(np.arange(int(len(a2) * rate / r2)) * r2 / rate, np.arange(len(a2)), a2)
                 parts += [np.zeros(int(0.12 * rate), dtype=np.float32), a2.astype(np.float32)]
             gen = self.gen
+            speech = np.concatenate(parts)
+            if len(speech):  # too loud makes the little USB speaker drop off USB ("No such device")
+                peak = float(np.max(np.abs(speech))) or 1.0
+                rms = float(np.sqrt(np.mean(speech ** 2))) or 1.0
+                speech = speech * min(1.0, SPEECH_LEVEL / rms, 0.9 / peak)
+            parts = [speech]
             pad = np.zeros(int(0.25 * rate), dtype=np.float32)  # small USB speakers clip the edges
             with tempfile.NamedTemporaryFile(suffix=".wav") as f:
                 sf.write(f.name, np.concatenate([pad, *parts, pad]), rate, subtype="PCM_16")
