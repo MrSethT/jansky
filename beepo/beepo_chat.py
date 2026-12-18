@@ -336,7 +336,24 @@ class Ears:
                 return None
         return None
 
+    # Look-alike words speech-to-text picks for things kids ask about. Each is only fixed when the rest of the
+    # question fits, so "is he a cheater?" stays as it is.
+    MISHEARD = [(r"\bcheaters?\b", "cheetah", r"fast|run|speed|animal|spot|africa|cat|hunt"),
+                (r"\bguitar\b", "cheetah", r"fast|run|animal|spot|hunt"),
+                (r"\bdie (a )?sore\w*", "dinosaur", r""),
+                (r"\bminecrafts?\b", "Minecraft", r""),
+                (r"\blegos\b", "Lego", r"")]
+
+    def fix(self, text):
+        for wrong, right, context in self.MISHEARD:
+            if re.search(wrong, text, re.I) and (not context or re.search(context, text, re.I)):
+                text = re.sub(wrong, right, text, flags=re.I)
+        return text
+
     def hear(self, audio):
+        return self.fix(self._hear(audio))
+
+    def _hear(self, audio):
         """Speech to text for what Parker says to Beepo: Whisper on the AI HAT if EARS=hat, else Moonshine."""
         if EARS == "hat":
             try:

@@ -32,6 +32,10 @@ CONTEXT_RESET_TOKENS = 1500  # Qwen3 on the HAT holds 2048; start over before it
 # Qwen's non-thinking sampling plus a strong frequency penalty: without it the 4-bit model loops (from jansky).
 SAMPLING = dict(temperature=0.7, top_p=0.8, top_k=20, frequency_penalty=1.0)
 STOP_TOKENS = ("<|im_end|>", "<|endoftext|>")
+# Words a 10-year-old asks Beepo about, to steer Whisper away from look-alikes ("cheater" for cheetah).
+WHISPER_PROMPT = os.environ.get("WHISPER_PROMPT", "Hey Beepo. A kid asks a robot questions about animals like "
+                                "cheetahs, sharks, dinosaurs and dragons, space and planets, the Bible, Jesus, "
+                                "Minecraft, Lego, robots, science and maths.")
 
 
 def log(*a):
@@ -48,6 +52,7 @@ class Hat:
         self.stt = Speech2Text(self.vdevice, str(WHISPER_HEF)) if whisper and WHISPER_HEF.exists() else None
         self.lock = threading.Lock()
         self.system = None
+        self.prompt_kw = self._find_prompt_option() if self.stt else None
         log(f"HAT ready in {time.time() - t0:.0f} s (brain Qwen3 1.7B, ears {'Whisper Small' if self.stt else 'none'})")
 
     def chat(self, messages, max_tokens, cancelled):
@@ -85,13 +90,38 @@ class Hat:
                     if token:
                         yield token
 
+    def _find_prompt_option(self):
+        """Whisper can be nudged toward likely words with a starting prompt, if this HailoRT version allows it.
+        Find out which keyword (if any) it takes, and log what generate_all_text accepts."""
+        import inspect
+        import numpy as np
+        from hailo_platform.genai import Speech2TextTask
+        try:
+            log("Whisper options:", inspect.signature(self.stt.generate_all_text))
+        except (TypeError, ValueError):
+            pass
+        quiet = np.zeros(8000, dtype=np.float32)
+        for kw in ("initial_prompt", "prompt", "prefix", "context"):
+            try:
+                self.stt.generate_all_text(quiet, task=Speech2TextTask.TRANSCRIBE, language="en",
+                                           repetition_penalty=1.2, **{kw: WHISPER_PROMPT})
+                log(f"Whisper takes a word-hint prompt ({kw}=...)")
+                return kw
+            except TypeError:
+                continue
+            except Exception as e:
+                log(f"(Whisper {kw}: {e})")
+        log("(this Whisper doesn't take a word-hint prompt)")
+        return None
+
     def transcribe(self, audio16k):
         from hailo_platform.genai import Speech2TextTask
         if not self.stt:
             return ""
+        extra = {self.prompt_kw: WHISPER_PROMPT} if self.prompt_kw else {}
         with self.lock:
             text = self.stt.generate_all_text(audio16k, task=Speech2TextTask.TRANSCRIBE, language="en",
-                                              repetition_penalty=1.2)
+                                              repetition_penalty=1.2, **extra)
         return text.strip()
 
 
