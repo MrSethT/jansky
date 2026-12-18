@@ -56,7 +56,7 @@ def pick(n):
         print(f"Couldn't download {name}. Check the internet and try again.")
         return
     beepo_drive.set_env({"TTS": "piper", "PIPER_VOICE": name})
-    print(f"\nBeepo's voice is now {name} ({VOICES[n - 1][1]}). Restart Beepo to hear it:  ~/beepo stop; ~/beepo start")
+    print(f"\nBeepo's voice is now {name} ({VOICES[n - 1][1]}). Beepo uses it next time it starts (the background Beepo restarts by itself after this).")
 
 
 def main():

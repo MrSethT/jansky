@@ -43,7 +43,7 @@ if [ -n "$INVOCATION_ID" ] && [ -z "$BEEPO_LOGGING" ]; then
 fi
 
 # Only one Beepo can use the mic. If the background one is running, say so instead of failing oddly.
-case "$CMD" in chat|talkover|type|wake-train|wake-tune|voices)
+case "$CMD" in chat|talkover|type|wake-train|wake-tune)
   state=$(systemctl --user show -p ActiveState --value beepo 2>/dev/null)
   if [ -z "$INVOCATION_ID" ] && { [ "$state" = active ] || [ "$state" = activating ]; }; then
     echo "Beepo is already running in the background (it starts by itself now), so just say \"Hey Beepo\"."
@@ -51,6 +51,15 @@ case "$CMD" in chat|talkover|type|wake-train|wake-tune|voices)
     exit 1
   fi ;;
 esac
+
+# Commands that play sound need the speaker, so the background Beepo steps aside and comes back after.
+PAUSED=0
+pause_beepo() {
+  if [ -z "$INVOCATION_ID" ] && systemctl --user is-active -q beepo 2>/dev/null; then
+    systemctl --user stop beepo && PAUSED=1 && echo "(paused the background Beepo so this can use the speaker)"
+  fi
+}
+resume_beepo() { [ "$PAUSED" = 1 ] && systemctl --user start beepo && echo "(background Beepo started again)"; }
 
 case "$CMD" in
   chat)       exec "$PY" "$DIR/beepo_chat.py" ;;
@@ -60,9 +69,9 @@ case "$CMD" in
   wake-tune)  exec "$PY" "$DIR/beepo_chat.py" --wake-tune ;;
   update)     git -C "$DIR/.." pull --ff-only && echo "Beepo is up to date: $(git -C "$DIR/.." log -1 --format='%h %s')" ;;
   echo-setup) exec bash "$DIR/echo-cancel-setup.sh" ;;
-  voices)     exec bash "$DIR/voices.sh" ;;
+  voices)     pause_beepo; trap resume_beepo EXIT; bash "$DIR/voices.sh" ;;
   bible)      exec "$PY" "$DIR/beepo_bible.py" build ;;
-  voice-speed) exec "$PY" "$DIR/voice_speed.py" ;;
+  voice-speed) pause_beepo; trap resume_beepo EXIT; "$PY" "$DIR/voice_speed.py" ;;
   drive-setup) "$PY" -c "import smbus2" 2>/dev/null || "$PY" -m pip install -q smbus2 || exit 1
               "$PY" "$DIR/beepo_drive.py" setup
               systemctl --user is-active -q beepo 2>/dev/null && systemctl --user restart beepo && echo "(restarted the background Beepo)" ;;
@@ -126,6 +135,7 @@ UNIT
     systemctl --user is-active -q beepo 2>/dev/null && systemctl --user restart beepo && echo "(restarted the background Beepo)" ;;
   piper-voices)
     "$PY" -c "import piper" 2>/dev/null || "$PY" -m pip install -q "piper-tts>=1.3" || exit 1
+    pause_beepo; trap resume_beepo EXIT
     "$PY" "$DIR/piper_voices.py" "${@:2}" ;;
   piper)
     touch ~/.beepo.env
