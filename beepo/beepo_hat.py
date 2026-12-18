@@ -29,8 +29,9 @@ HAT_BRAINS = {"qwen3": "Qwen3-1.7B-Instruct", "llama": "Llama3.2-1B-Instruct", "
               "gemma": "Gemma4-E2B-Instruct"}
 HAT_BRAIN = os.environ.get("HAT_BRAIN", "qwen3")    # pick with:  ~/beepo brain llama | qwen3 | qwen2.5
 LLM_NAME = HAT_BRAINS.get(HAT_BRAIN, HAT_BRAIN)
-LLM_HEF = MODELS / f"{LLM_NAME}.hef"
-WHISPER_HEF = MODELS / "Whisper-Small.hef"
+HEF_DIR = Path(os.environ.get("HEF_DIR") or MODELS)  # models built for the installed HailoRT (set by hat-upgrade)
+LLM_HEF = HEF_DIR / f"{LLM_NAME}.hef"
+WHISPER_HEF = HEF_DIR / "Whisper-Small.hef"
 PORT = int(os.environ.get("HAT_PORT", "8000"))
 CONTEXT_RESET_TOKENS = 1000  # Qwen3 on the HAT holds 2048; a small model gets muddled well before that
 # Qwen's non-thinking sampling plus a strong frequency penalty: without it the 4-bit model loops (from jansky).

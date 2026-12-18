@@ -15,6 +15,7 @@
 #   ~/beepo stop-motors     stop the treads right now
 #   ~/beepo hat-setup       install the AI HAT+ 2 software and models (once)
 #   ~/beepo hat-test        check the HAT works (asks it one question)
+#   ~/beepo hat-upgrade     newer HailoRT so the HAT can run Gemma 4 E2B   (~/beepo hat-upgrade back to undo)
 #   ~/beepo hat-on          use the HAT for Beepo's brain and ears   (~/beepo hat-off goes back to the CPU)
 #   ~/beepo brain llama     pick the HAT's brain: llama (Llama 3.2 1B, fastest), qwen3 (Qwen3 1.7B), qwen2.5
 #   ~/beepo online          use Claude online as the brain (costs money; ~/beepo online off goes back to local)
@@ -79,6 +80,7 @@ case "$CMD" in
   drive)      exec "$PY" "$DIR/beepo_drive.py" keyboard ;;
   stop-motors) exec "$PY" "$DIR/beepo_drive.py" stop ;;
   hat-setup)  exec bash "$DIR/hat-setup.sh" ;;
+  hat-upgrade) exec bash "$DIR/hat-upgrade.sh" "${@:2}" ;;
   hat-test)
     for s in beepo beepo-hat; do systemctl --user is-active -q $s 2>/dev/null && systemctl --user stop $s && echo "(stopped $s for the test; ~/beepo start brings it back)"; done
     exec "$PY" "$DIR/beepo_hat.py" --test ;;
@@ -122,6 +124,7 @@ UNIT
                have=$(dpkg-query -W -f='${Version}' hailort 2>/dev/null)
                if dpkg --compare-versions "${have:-0}" lt 5.4.0; then
                  echo "Gemma 4 E2B needs HailoRT 5.4 or newer on the HAT; this Pi has ${have:-none}. Nothing changed."
+                 echo "Upgrade with:  ~/beepo hat-upgrade   (undo: ~/beepo hat-upgrade back)"
                  exit 1
                fi ;;
       *) echo "Now: ${HAT_BRAIN:-qwen3}.  Pick one:  ~/beepo brain llama   (Llama 3.2 1B, about twice as fast)"
@@ -129,11 +132,13 @@ UNIT
          echo "                        ~/beepo brain qwen2.5 (Qwen2.5 1.5B)"
          echo "                        ~/beepo brain gemma   (Gemma 4 E2B, needs HailoRT 5.4+)"; exit ;;
     esac
-    HEF=~/jansky-v2/models/$NAME.hef
+    HEFD="${HEF_DIR:-$HOME/jansky-v2/models}"
+    HEF="$HEFD/$NAME.hef"
+    RT=$(dpkg-query -W -f='${Version}' hailort 2>/dev/null)
     if [ ! -s "$HEF" ]; then
-      echo "Downloading $NAME for the HAT (1-2 GB)..."
+      echo "Downloading $NAME for the HAT (1-3 GB)..."
       ok=0
-      for v in 5.3.0 5.5.0; do
+      for v in ${RT:-5.3.0} 5.5.0; do
         curl -fL --retry 3 -C - -o "$HEF.part" "https://dev-public.hailo.ai/v$v/blob/$NAME.hef" && { mv "$HEF.part" "$HEF"; ok=1; break; }
         rm -f "$HEF.part"
       done
@@ -230,5 +235,5 @@ UNIT
     echo "No Beepo log yet. Restart the background Beepo so it starts one:  ~/beepo stop; ~/beepo start"
     echo "Its status right now:"
     systemctl --user --no-pager status beepo 2>&1 | head -15 ;;
-  *)          sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *)          sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//' ;;
 esac
