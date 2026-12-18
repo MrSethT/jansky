@@ -32,6 +32,13 @@ LLM_NAME = HAT_BRAINS.get(HAT_BRAIN, HAT_BRAIN)
 HEF_DIR = Path(os.environ.get("HEF_DIR") or MODELS)  # models built for the installed HailoRT (set by hat-upgrade)
 LLM_HEF = HEF_DIR / f"{LLM_NAME}.hef"
 WHISPER_HEF = HEF_DIR / "Whisper-Small.hef"
+if not LLM_HEF.exists():  # the chosen brain wasn't downloaded for this HailoRT: use one that was
+    for _name in ("Qwen3-1.7B-Instruct", "Gemma4-E2B-Instruct", "Llama3.2-1B-Instruct", "Qwen2.5-1.5B-Instruct"):
+        if (HEF_DIR / f"{_name}.hef").exists():
+            print(f"({LLM_NAME} isn't downloaded for this HailoRT; using {_name}. Pick another: ~/beepo brain ...)",
+                  flush=True)
+            LLM_NAME, LLM_HEF = _name, HEF_DIR / f"{_name}.hef"
+            break
 PORT = int(os.environ.get("HAT_PORT", "8000"))
 CONTEXT_RESET_TOKENS = 1000  # Qwen3 on the HAT holds 2048; a small model gets muddled well before that
 # Qwen's non-thinking sampling plus a strong frequency penalty: without it the 4-bit model loops (from jansky).
