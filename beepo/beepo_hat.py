@@ -28,7 +28,7 @@ MODELS = Path(os.environ.get("MODELS", Path.home() / "jansky-v2" / "models"))
 LLM_HEF = MODELS / "Qwen3-1.7B-Instruct.hef"
 WHISPER_HEF = MODELS / "Whisper-Small.hef"
 PORT = int(os.environ.get("HAT_PORT", "8000"))
-CONTEXT_RESET_TOKENS = 1500  # Qwen3 on the HAT holds 2048; start over before it fills
+CONTEXT_RESET_TOKENS = 1000  # Qwen3 on the HAT holds 2048; a small model gets muddled well before that
 # Qwen's non-thinking sampling plus a strong frequency penalty: without it the 4-bit model loops (from jansky).
 SAMPLING = dict(temperature=0.7, top_p=0.8, top_k=20, frequency_penalty=1.0)
 STOP_TOKENS = ("<|im_end|>", "<|endoftext|>")
@@ -52,6 +52,7 @@ class Hat:
         self.stt = Speech2Text(self.vdevice, str(WHISPER_HEF)) if whisper and WHISPER_HEF.exists() else None
         self.lock = threading.Lock()
         self.system = None
+        self.turns = []  # the questions the HAT's memory holds right now
         self.prompt_kw = self._find_prompt_option() if self.stt else None
         log(f"HAT ready in {time.time() - t0:.0f} s (brain Qwen3 1.7B, ears {'Whisper Small' if self.stt else 'none'})")
 
@@ -62,15 +63,23 @@ class Hat:
         last_user = max((i for i, m in enumerate(rest) if m["role"] == "user"), default=None)
         if last_user is None:
             return
+        history = [m for m in rest[:last_user] if m["role"] in ("user", "assistant")]
+        asked = [m["content"].split("\n(")[0] for m in history if m["role"] == "user"]
         with self.lock:
-            fresh = (system != self.system or self.llm.get_context_usage_size() > CONTEXT_RESET_TOKENS)
+            # Only send the new question if the HAT already holds exactly this conversation. Otherwise start
+            # over with the last two exchanges, so old turns (or the warm-up "Hi!") can't leak into answers.
+            same_talk = asked[len(asked) - len(self.turns):] == self.turns if self.turns else not asked
+            fresh = (system != self.system or not same_talk
+                     or self.llm.get_context_usage_size() > CONTEXT_RESET_TOKENS)
             if fresh:
                 self.llm.clear_context()
                 self.system = system
-                history = [m for m in rest[:last_user] if m["role"] in ("user", "assistant")]
+                history = history[-4:]
+                self.turns = [m["content"].split("\n(")[0] for m in history if m["role"] == "user"]
                 prompt = ([{"role": "system", "content": system}] if system else []) + history + [rest[last_user]]
             else:
                 prompt = [rest[last_user]]
+            self.turns.append(rest[last_user]["content"].split("\n(")[0])
             extra = [m["content"] for m in rest[last_user + 1:] + rest[:last_user] if m["role"] == "system"]
             if extra:  # e.g. Bible verses for this question: put them with the question
                 prompt[-1] = {"role": "user", "content": "\n\n".join(extra) + "\n\n" + prompt[-1]["content"]}

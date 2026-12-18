@@ -419,6 +419,7 @@ class Brain:
     def __init__(self):
         self.history = []
         self.claude = None
+        self.num_predict = 110
 
     def warm_up(self):
         """Load the model and read the system prompt now, in the background, so the first answer is quick."""
@@ -442,7 +443,15 @@ class Brain:
                          "If the question is about the Bible, answer from these verses. When you quote, quote the "
                          "words exactly and say where they're from, like John chapter 3 verse 16. Explain old "
                          "words simply. Never make up a verse. If these verses don't fit the question, ignore them."})
-        msgs.append({"role": "user", "content": f"{text}\n(It is {spoken_time(now)}, {spoken_date(now)}.)"})
+        note = []
+        if WHEN_WORDS.search(text):  # only when it matters: small models parrot the time into every answer
+            note.append(f"It is {spoken_time(now)}, {spoken_date(now)}.")
+        long = bool(LONG_WORDS.search(text))
+        if long:
+            note.append("A longer answer is wanted this time: up to about eight sentences.")
+        msgs.append({"role": "user", "content": text + (f"\n({' '.join(note)})" if note else "")})
+        self.num_predict = 450 if long else 110
+        max_sentences = 9 if long else MAX_SENTENCES
         if BRAIN == "claude" and not local:
             pieces = self._claude(msgs)
         else:
@@ -465,7 +474,7 @@ class Brain:
                     spoken.append(sentence)
                     yield sentence
                 sentences += 1
-                if sentences >= MAX_SENTENCES:  # small models ramble: stop after a few sentences
+                if sentences >= max_sentences:  # small models ramble: stop after a few sentences
                     done = True
                     break
         if not done and clean(buf):
@@ -479,7 +488,7 @@ class Brain:
     def _ollama(self, msgs):
         """The local brain: Ollama on the Pi (or the AI HAT later). Yields bits of text as they come."""
         body = {"model": LLM_MODEL, "messages": msgs, "stream": True, "keep_alive": "24h",
-                "options": {"temperature": 0.7, "num_predict": 110, "num_ctx": 2048}}
+                "options": {"temperature": 0.7, "num_predict": self.num_predict, "num_ctx": 2048}}
         if "qwen3" in LLM_MODEL:
             body["think"] = False
         req = urllib.request.Request(LLM_URL + "/api/chat", json.dumps(body).encode(),
@@ -597,12 +606,78 @@ def fmt(x):
     return str(int(x)) if float(x).is_integer() else f"{x:.2f}".rstrip("0").rstrip(".")
 
 
+WHEN_WORDS = re.compile(r"\b(time|today|tonight|tomorrow|yesterday|date|day|days|week|weekend|month|year|"
+                        r"morning|afternoon|evening|night|christmas|birthday|holiday|season|old|age)\b", re.I)
+LONG_WORDS = re.compile(r"\b(story|stories|longer|long one|more detail|tell me more|explain more|poem|song|"
+                        r"in detail|keep going|go on)\b", re.I)
+
+
+def easter(year):
+    a, b, c = year % 19, year // 100, year % 100
+    d, e = divmod(b, 4)
+    g = (8 * b + 13) // 25
+    h = (19 * a + b - d - g + 15) % 30
+    i, k = divmod(c, 4)
+    l = (32 + 2 * e + 2 * i - h - k) % 7
+    m = (a + 11 * h + 19 * l) // 433
+    month = (h + l - 7 * m + 90) // 25
+    return datetime.date(year, month, (h + l - 7 * m + 33 * month + 19) % 32)
+
+
+def special_day(name, year):
+    if name == "christmas":
+        return datetime.date(year, 12, 25)
+    if name in ("new year", "new years", "new year's"):
+        return datetime.date(year, 1, 1)
+    if name == "halloween":
+        return datetime.date(year, 10, 31)
+    if name in ("valentine's", "valentines", "valentine's day", "valentines day"):
+        return datetime.date(year, 2, 14)
+    if name == "easter":
+        return easter(year)
+    if name == "thanksgiving":  # fourth Thursday in November (US)
+        first = datetime.date(year, 11, 1)
+        return first + datetime.timedelta(days=(3 - first.weekday()) % 7 + 21)
+    if name in ("my birthday", "birthday", "parker's birthday"):
+        try:
+            born = datetime.date.fromisoformat(BIRTHDAY.strip())
+            return datetime.date(year, born.month, born.day)
+        except ValueError:
+            return None
+    return None
+
+
+def days_until(t):
+    m = re.search(r"\b(?:how (?:many|long)(?: days| sleeps| weeks)?|when) (?:is it |are there |till |until |to |is )?"
+                  r"(?:until |till |to |before )?(christmas|new years?|new year's|halloween|valentine'?s(?: day)?|"
+                  r"easter|thanksgiving|my birthday|parker's birthday|birthday)", t)
+    if not m:
+        return None
+    today = datetime.date.today()
+    day = special_day(m.group(1), today.year)
+    if day is None:
+        return None
+    if day < today:
+        day = special_day(m.group(1), today.year + 1)
+    n = (day - today).days
+    name = m.group(1).replace("my birthday", "your birthday").replace("parker's birthday", f"{CHILD}'s birthday")
+    name = name[0].upper() + name[1:] if not name.startswith("your") else name
+    if n == 0:
+        return f"It's {name} today!"
+    if n == 1:
+        return f"{name} is tomorrow! Just one more sleep."
+    return f"{n} days until {name}! That's {n} more sleeps."
+
+
 def quick_answer(text):
     t = text.lower()
     sums = maths(text)
     if sums:
         return sums
     now = datetime.datetime.now()
+    until = days_until(t)
+    if until:
+        return until
     if re.search(r"\bwhat('?s| is) the time\b|\bwhat time\b|\btime is it\b", t):
         return f"It's {spoken_time(now)}."
     if re.search(r"\bwhat('?s| is) (the |today'?s )?date\b|\bwhat day\b|\bwhich day\b|\bday is (it|today)\b", t):
