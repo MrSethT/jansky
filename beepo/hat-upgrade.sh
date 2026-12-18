@@ -77,9 +77,11 @@ curl -fL --retry 3 -o "$DL/$WHEEL" "$BASE/$WHEEL" && "$VENV/bin/pip" install -q 
   || { echo "Couldn't install $WHEEL. Go back with:  ~/beepo hat-upgrade back"; exit 1; }
 
 set_env HEF_DIR "$HEFS"
-if [ ! -e /dev/h1x-0 ]; then
+# The old driver stays loaded in memory until a reboot, and the new HailoRT can't talk to it
+# (HAILO_SOC_CONNECT failed / DRIVER_OPERATION_FAILED). So always reboot after the driver changes.
+if true; then
   set_env HAT_BRAIN gemma
-  echo; echo "Installed. The new driver loads on the next boot:  sudo reboot"
+  echo; echo "Installed. Now reboot so the new driver loads:  sudo reboot"
   echo "Then check it:  ~/beepo hat-test     (Beepo will use Gemma; back to Qwen3: ~/beepo brain qwen3)"
   echo "If anything is wrong:  ~/beepo hat-upgrade back"
   exit 0
