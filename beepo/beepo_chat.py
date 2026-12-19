@@ -438,7 +438,8 @@ class Brain:
         # The system prompt never changes, so Ollama can reuse its work on it (much faster). The time goes last.
         msgs = [{"role": "system", "content": system_prompt()}]
         msgs += self.history
-        memories = MEMORY.recall(text) if (MEMORY and remember) else ""
+        seen = {m["content"] for m in self.history if m["role"] == "user"}
+        memories = MEMORY.recall(text, seen) if (MEMORY and remember) else ""
         if memories:
             log("(remembering:", memories.replace("\n", " | ")[:200], ")")
             msgs.append({"role": "system", "content": "Things you remember from earlier chats with " + CHILD +

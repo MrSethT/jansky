@@ -49,6 +49,7 @@ def _db():
         CREATE TRIGGER IF NOT EXISTS talks_ad AFTER DELETE ON talks BEGIN
             INSERT INTO talks_fts(talks_fts, rowid, asked, answered) VALUES ('delete', old.id, old.asked, old.answered); END;
         CREATE TABLE IF NOT EXISTS facts(id INTEGER PRIMARY KEY, at TEXT, fact TEXT UNIQUE);
+        CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, at TEXT, said TEXT);
     """)
     return con
 
@@ -78,6 +79,20 @@ FACT_PATTERNS = [
 ]
 
 
+# Things that happen or are planned: "we're going to dinner at Chick-fil-A tonight", "I went swimming".
+# Saved with the time they were said, so "what did we have for dinner?" can be answered later.
+EVENT_PATTERNS = [
+    re.compile(r"\b((?:we|i|mom|mum|dad|grandma|grandpa|nana|papa)(?:'re| are| were|'ll| will|'m| am| is)? "
+               r"(?:going|gonna|went|go|had|have|having|ate|eat|eating|got|get|saw|see|seeing|visited|visiting|"
+               r"played|playing|did|made|making|watched|watching|bought|found|lost|won|finished|started)\b.{3,})",
+               re.I),
+    re.compile(r"\b((?:today|tonight|tomorrow|yesterday|this (?:morning|afternoon|evening|weekend)|last night) "
+               r".{6,})", re.I),
+]
+PAST_CUES = re.compile(r"\b(did|do|does|had|have|went|go|going|ate|eat|today|tonight|tomorrow|yesterday|earlier|"
+                       r"we|us|our|when|where|what time|plan|plans|happened)\b", re.I)
+
+
 class Memory:
     def __init__(self):
         self.con = _db()
@@ -91,7 +106,20 @@ class Memory:
             self.con.commit()
 
     def notice(self, text):
-        """Save any facts in what Parker said. Returns (fact, explicit) for the first one, or (None, False)."""
+        """Save any facts and events in what Parker said. Returns (fact, explicit) for the first fact."""
+        for pat in EVENT_PATTERNS:
+            m = pat.search(text or "")
+            if m and not re.match(r"\W*(what|when|where|why|how|who|which|did|do|does|are|is|can|will)\b",
+                                  text, re.I):  # a question isn't news
+                said = re.split(r"[.!?]", m.group(1))[0].strip()
+                if len(said.split()) >= 3:
+                    self.con.execute("INSERT INTO events(at, said) VALUES (?,?)",
+                                     (datetime.datetime.now().isoformat(timespec="seconds"), said))
+                    self.con.commit()
+                    break
+        return self._notice_fact(text)
+
+    def _notice_fact(self, text):
         for i, pat in enumerate(FACT_PATTERNS):
             m = pat.search(text or "")
             if m:
@@ -105,12 +133,23 @@ class Memory:
         return None, False
 
     # ---- recalling ----
-    def recall(self, text, skip_recent=6):
-        """A few short memories that fit this question, as text for the brain, or ''."""
+    def recall(self, text, already=()):
+        """A few short memories that fit this question, as text for the brain, or ''.
+        already: questions the brain can already see in this conversation (not repeated)."""
         keys = words(text)
         about_me = re.search(r"\b(about me|my|remember|last time|before|earlier|told you|yesterday|do you know)\b",
                              text or "", re.I)
+        past = PAST_CUES.search(text or "")
         lines = []
+        since = (datetime.datetime.now() - datetime.timedelta(days=3)).isoformat()
+        events = self.con.execute("SELECT at, said FROM events WHERE at >= ? ORDER BY id DESC LIMIT 30",
+                                  (since,)).fetchall()
+        fitting = [(at, said) for at, said in events if set(keys) & set(words(said))]
+        if past and not fitting:
+            fitting = events[:2]  # "what did we do today?": the latest news, even without a shared word
+        for at, said in fitting[:3]:
+            t = datetime.datetime.fromisoformat(at)
+            lines.append(f"{when(at)} at {t:%-I:%M %p} you were told: \"{said}\"")
         facts = [r[0] for r in self.con.execute("SELECT fact FROM facts ORDER BY id DESC LIMIT 200")]
         scored = sorted(((len(set(keys) & set(words(f))), f) for f in facts), reverse=True)
         lines += [f for s, f in scored[:3] if s > 0]
@@ -118,19 +157,18 @@ class Memory:
             lines += [f for f in facts[:5] if f not in lines][:3 - len(lines)]
         if keys:
             q = " OR ".join(f'"{k}"' for k in keys[:8])
-            newest = self.con.execute("SELECT max(id) FROM talks").fetchone()[0] or 0
             try:
                 rows = self.con.execute(
                     "SELECT t.at, t.asked, t.answered, bm25(talks_fts) FROM talks_fts JOIN talks t ON t.id = talks_fts.rowid "
-                    "WHERE talks_fts MATCH ? AND t.id <= ? ORDER BY bm25(talks_fts) LIMIT 2",
-                    (q, newest - skip_recent)).fetchall()
+                    "WHERE talks_fts MATCH ? ORDER BY bm25(talks_fts) LIMIT 6", (q,)).fetchall()
             except sqlite3.OperationalError:
                 rows = []
+            rows = [r for r in rows if r[1] not in already and r[1] != text][:2]
             for at, asked, answered, score in rows:
                 shared = set(keys) & set(words(asked + " " + answered))
-                if len(shared) >= (1 if about_me else 2):
+                if len(shared) >= (1 if (about_me or past) else 2):
                     lines.append(f"{when(at)}, {CHILD} asked \"{asked[:90]}\" and you said \"{answered[:140]}\"")
-        return "\n".join(f"- {l}" for l in lines)
+        return "\n".join(f"- {l}" for l in lines[:6])
 
     def facts_spoken(self, n=4):
         facts = [r[0] for r in self.con.execute("SELECT fact FROM facts ORDER BY id DESC LIMIT ?", (n,))]
@@ -219,7 +257,8 @@ def cli():
     cmd = sys.argv[1] if len(sys.argv) > 1 else "show"
     if cmd == "clear":
         if input("Forget EVERYTHING Beepo remembers? Type yes: ").strip().lower() == "yes":
-            con.executescript("DELETE FROM talks; DELETE FROM facts; INSERT INTO talks_fts(talks_fts) VALUES('rebuild');")
+            con.executescript("DELETE FROM talks; DELETE FROM facts; DELETE FROM events; "
+                              "INSERT INTO talks_fts(talks_fts) VALUES('rebuild');")
             con.commit()
             print("Beepo's memory is empty.")
         return
@@ -227,6 +266,7 @@ def cli():
         w = " ".join(sys.argv[2:])
         n1 = con.execute("DELETE FROM facts WHERE fact LIKE ?", (f"%{w}%",)).rowcount
         n2 = con.execute("DELETE FROM talks WHERE asked LIKE ? OR answered LIKE ?", (f"%{w}%", f"%{w}%")).rowcount
+        n2 += con.execute("DELETE FROM events WHERE said LIKE ?", (f"%{w}%",)).rowcount
         con.commit()
         print(f"Forgot {n1} facts and {n2} talks mentioning {w!r}.")
         return
@@ -234,6 +274,10 @@ def cli():
     print(f"Facts ({len(facts)}):")
     for at, f in facts:
         print(f"  {at[:10]}  {f}")
+    events = con.execute("SELECT at, said FROM events ORDER BY id DESC LIMIT 15").fetchall()
+    print(f"\nNews and plans (newest {len(events)}):")
+    for at, said in reversed(events):
+        print(f"  {at[5:16].replace('T', ' ')}  {said}")
     total = con.execute("SELECT count(*) FROM talks").fetchone()[0]
     print(f"\nTalks ({total}), newest 15:")
     for at, a, b in reversed(con.execute("SELECT at, asked, answered FROM talks ORDER BY id DESC LIMIT 15").fetchall()):
