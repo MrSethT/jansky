@@ -12,8 +12,8 @@ reset is on GPIO27 and the backlight on GPIO18 instead; both resets are pulsed, 
 
 Settings (~/.beepo.env, written by face-setup): FACE=1, FACE_ROTATE (0 or 180), FACE_BGR (1 if red and blue are
 swapped), FACE_INVERT (0 if it looks like a photo negative), FACE_HZ (SPI speed; lower it if the picture is
-speckled), FACE_SLEEP_MIN (nod off after this many quiet minutes, 0 = never), LIP_DELAY (seconds; raise it if the
-mouth moves before the sound).
+speckled), FACE_SLEEP_MIN (nod off after this many quiet minutes, 0 = never), VOICE_DELAY (seconds; raise it if the
+eyes bounce before the sound).
 """
 import json
 import math
@@ -31,12 +31,12 @@ import numpy as np
 
 W, H = 320, 240
 FPS = 25
-LIP_FPS = 25
+VOICE_FPS = 25
 
 FACE = os.environ.get("FACE", "0") == "1"
 FACE_HZ = int(os.environ.get("FACE_HZ", "24000000"))
 FACE_SLEEP_MIN = float(os.environ.get("FACE_SLEEP_MIN", "10"))
-LIP_DELAY = float(os.environ.get("LIP_DELAY", "0.1"))
+VOICE_DELAY = float(os.environ.get("VOICE_DELAY", "0.1"))
 
 
 def log(*a):
@@ -101,7 +101,7 @@ class Face(NoFace):
 
     def talk(self, audio, rate, pad_s=0.0):
         """Call as this audio starts playing. pad_s: silence played before it."""
-        self._send(talk=lip_shapes(audio, rate), at=time.time() + pad_s + LIP_DELAY)
+        self._send(talk=loudness(audio, rate), at=time.time() + pad_s + VOICE_DELAY)
 
     def quiet(self):
         self._send(talk=None)
@@ -117,21 +117,16 @@ def connect():
         return NoFace()
 
 
-def lip_shapes(audio, rate):
-    """Mouth shapes for some speech, LIP_FPS a second: [how open 0-9, how wide 0-9].
-    Loud = open. Hissy sounds (s, f, ee) have many zero crossings = wide; oo and oh have few = round."""
-    step = rate // LIP_FPS
+def loudness(audio, rate):
+    """How loud some speech is, 0 to 9, VOICE_FPS times a second."""
+    step = rate // VOICE_FPS
     n = len(audio) // step
     if n == 0:
         return []
     a = np.asarray(audio[:n * step], dtype=np.float32).reshape(n, step)
     loud = np.sqrt(np.mean(a * a, axis=1))
     top = float(np.percentile(loud, 95)) or 1.0
-    opened = np.clip(loud / top, 0, 1) ** 0.8
-    opened[loud < 0.06 * top] = 0
-    crossings = np.mean(np.abs(np.diff(np.signbit(a).astype(np.int8), axis=1)), axis=1) * rate / 2
-    wide = np.clip((crossings - 300) / 2200, 0, 1)
-    return [[int(round(9 * o)), int(round(9 * w))] for o, w in zip(opened, wide)]
+    return [int(round(9 * v)) for v in np.clip(loud / top, 0, 1) ** 0.8]
 
 
 # ---------- the screen ----------
@@ -242,142 +237,63 @@ class Screen:
 
 SS = 3  # drawn at three times the size, then shrunk, for smooth edges
 BLACK = (0, 0, 0)
-CREAM = (255, 241, 214)
-INK = (16, 26, 46)
-ORANGE = (240, 130, 34)   # like Beepo's body
-BLUE = (72, 150, 232)     # like Beepo's head
-MOUTH_IN = (92, 20, 24)
-TONGUE = (226, 92, 84)
-EYES = (100, 220)         # x of each eye
-EYE_Y, EYE_W, EYE_H = 98, 84, 100
-MOUTH_X, MOUTH_Y = 160, 194
+BLUE = (48, 150, 255)
+EYES = (98, 222)          # x of each eye
+EYE_Y, EYE_W, EYE_H, EYE_ROUND = 120, 80, 116, 32
 
-REST = dict(gx=0.0, gy=0.0, open_l=1.0, open_r=1.0, cheek=0.0, pupil=1.0, brow_l=0.0, brow_r=0.0, tilt=0.0,
-            smile=0.55, mouth=0.0, width=0.5, dots=0.0, ears=0.0, zzz=0.0, glow=1.0, bob=0.0)
+REST = dict(gx=0.0, gy=0.0, open_l=1.0, open_r=1.0, size=1.0, smile=0.0, sad=0.0, glow=1.0, bob=0.0)
 
-# How each state differs from the resting face.
+# How each state differs from the resting eyes.
 LOOKS = {
     "idle": {},
-    "listen": dict(open_l=1.08, open_r=1.08, pupil=1.12, brow_l=0.8, brow_r=0.8, smile=0.35, width=0.3, ears=1.0),
-    "think": dict(gx=0.55, gy=-0.75, open_l=0.86, open_r=0.98, brow_l=-0.2, brow_r=1.0, dots=1.0),
-    "talk": dict(brow_l=0.35, brow_r=0.35, smile=0.5),
-    "happy": dict(cheek=1.0, pupil=0.6, brow_l=0.9, brow_r=0.9, smile=1.0, width=0.9),
-    "oops": dict(gy=0.35, open_l=0.85, open_r=0.85, tilt=1.0, brow_l=0.5, brow_r=0.5, smile=-0.7, width=0.4),
-    "sleep": dict(open_l=0.0, open_r=0.0, brow_l=-0.3, brow_r=-0.3, smile=0.25, width=0.15, zzz=1.0, glow=0.45),
+    "listen": dict(size=1.1),
+    "think": dict(gy=-0.9, open_l=0.62, open_r=0.8),
+    "talk": {},
+    "happy": dict(smile=1.0),
+    "oops": dict(gy=0.4, open_l=0.85, open_r=0.85, sad=1.0),
+    "sleep": dict(gy=0.5, open_l=0.0, open_r=0.0, glow=0.4),
 }
 
 
-def shade(colour, k):
-    return tuple(int(c * k) for c in colour)
-
-
-def draw_face(p, t=0.0, level=0.0):
-    """One picture of Beepo's face from a pose (a dict like REST)."""
+def draw_face(p):
+    """Two plain blue eyes, from a pose (a dict like REST)."""
     from PIL import Image, ImageDraw
     img = Image.new("RGB", (W * SS, H * SS), BLACK)
     d = ImageDraw.Draw(img)
-    glow, bob = p["glow"], p["bob"]
+    colour = tuple(int(c * p["glow"]) for c in BLUE)
 
     def s(*v):
         return [x * SS for x in v]
 
-    def stroke(points, width, colour):
-        """A smooth line with round ends: the outline of the line, filled in."""
-        a, r = np.asarray(points, dtype=float) * SS, width * SS / 2
-        along = np.gradient(a, axis=0)
-        along /= np.maximum(np.hypot(along[:, 0], along[:, 1]), 1e-6)[:, None]
-        across = np.stack([-along[:, 1], along[:, 0]], axis=1) * r
-        d.polygon([tuple(q) for q in np.concatenate([a + across, (a - across)[::-1]])], fill=colour)
-        for x, y in (a[0], a[-1]):
-            d.ellipse([x - r, y - r, x + r, y + r], fill=colour)
-
-    cream, orange = shade(CREAM, glow), shade(ORANGE, glow)
-
-    for i, cx in enumerate(EYES):
+    for i, middle in enumerate(EYES):
         side = -1 if i == 0 else 1  # -1 = the eye on the left of the screen
         opened = max(0.0, p["open_l"] if i == 0 else p["open_r"])
-        cy, h = EYE_Y + bob, EYE_H * opened
-        w = EYE_W * (1 + 0.10 * max(0.0, 1 - opened))  # squash and stretch when blinking
-        if h < 16:  # shut: a soft curve
-            stroke([(cx + w / 2 * u, cy + 12 + 9 * (1 - u * u)) for u in np.linspace(-0.9, 0.9, 13)], 8, cream)
-        else:
-            x0, y0, x1, y1 = cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2
-            d.rounded_rectangle(s(x0, y0, x1, y1), radius=min(w, h) / 2 * 0.92 * SS, fill=cream)
-            r = 23 * p["pupil"]
-            px, py = cx + p["gx"] * 17, cy + p["gy"] * 22 * opened
-            ry = min(r, h / 2 - 4)
-            d.ellipse(s(px - r, py - ry, px + r, py + ry), fill=INK)
-            if ry > 12:
-                d.ellipse(s(px - 13, py - ry * 0.68, px - 1, py - ry * 0.68 + 12), fill=cream)
-                d.ellipse(s(px + 6, py + ry * 0.30, px + 12, py + ry * 0.30 + 6), fill=shade(BLUE, glow))
-            if p["cheek"] > 0.02:  # a smile pushes the bottom lids up
-                top = y1 + 8 - p["cheek"] * h * 0.80
-                d.ellipse(s(cx - w * 0.85, top, cx + w * 0.85, top + 140), fill=BLACK)
-        # eyebrow; tilt lifts the inner end, which looks worried
-        by = 32 + bob - 12 * (p["brow_l"] if i == 0 else p["brow_r"])
-        lift = p["tilt"] * 10
-        stroke([(cx + 27 * u, by + 5 * u * u + lift * u * side) for u in np.linspace(-1, 1, 9)], 9, orange)
-
-    # mouth, or three dots while thinking
-    dots = p["dots"]
-    if dots < 0.5:
-        k = 1 - 2 * dots
-        half = (20 + 26 * p["width"]) * max(0.15, k)
-        gap = 40 * p["mouth"]
-        u = np.linspace(-1, 1, 25)
-        base = MOUTH_Y + bob + p["smile"] * 15 * (0.5 - u * u) - gap * 0.25
-        lower = base + gap * np.sqrt(np.clip(1 - u * u, 0, 1))
-        top = [(MOUTH_X + half * a, y) for a, y in zip(u, base)]
-        bottom = [(MOUTH_X + half * a, y) for a, y in zip(u, lower)]
-        if gap > 3:
-            ring = top + bottom[::-1]
-            d.polygon([(x * SS, y * SS) for x, y in ring], fill=shade(MOUTH_IN, glow))
-            if gap > 14:
-                v = np.linspace(-0.6, 0.6, 15)
-                low = np.interp(v, u, lower)
-                hump = np.minimum(low, lower[12] - gap * 0.36 * np.sqrt(1 - (v / 0.6) ** 2) + 2)
-                ring = [*zip(MOUTH_X + half * v, hump), *zip((MOUTH_X + half * v)[::-1], low[::-1])]
-                d.polygon([(x * SS, y * SS) for x, y in ring], fill=shade(TONGUE, glow))
-            stroke(bottom, 8, orange)
-        stroke(top, 8, orange)
-    else:
-        for i in (-1, 0, 1):
-            wave = max(0.0, math.sin(t * 5 - i * 0.9 - 0.9))
-            r = (6 + 3 * wave) * (2 * dots - 1)
-            x, y = MOUTH_X + 27 * i, MOUTH_Y + 2 - 9 * wave
-            d.ellipse(s(x - r, y - r, x + r, y + r), fill=shade(ORANGE, 0.55 + 0.45 * wave))
-
-    # listening: bars at both sides that jump with the voice Beepo hears
-    if p["ears"] > 0.05:
-        for i, (off, share) in enumerate(((36, 1.0), (23, 0.7), (10, 0.42))):
-            wob = 0.5 + 0.5 * math.sin(t * 9 + i * 1.7)
-            h = p["ears"] * (7 + 4 * wob + 60 * level * share * (0.7 + 0.3 * wob))
-            for x in (off, W - off):
-                d.rounded_rectangle(s(x - 3.5, EYE_Y - h, x + 3.5, EYE_Y + h), radius=3.5 * SS,
-                                    fill=shade(BLUE, 0.45 + 0.55 * share))
-
-    if p["zzz"] > 0.05:
-        for i in range(3):
-            age = (t / 3.6 + i / 3) % 1
-            z = 4 + 5 * age
-            x, y = 262 + 34 * age, 84 - 66 * age
-            k = p["zzz"] * math.sin(math.pi * age) * 0.8
-            for a, b in (((-z, -z), (z, -z)), ((z, -z), (-z, z)), ((-z, z), (z, z))):
-                stroke([(x + a[0], y + a[1]), (x + b[0], y + b[1])], 3.5, shade(BLUE, k))
+        w = EYE_W * p["size"] * (1 + 0.12 * max(0.0, 1 - opened))  # squash and stretch when blinking
+        h = max(9.0, EYE_H * p["size"] * opened)
+        cx, cy = middle + p["gx"] * 24, EYE_Y + p["gy"] * 26 + p["bob"]
+        x0, y0, x1, y1 = cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2
+        d.rounded_rectangle(s(x0, y0, x1, y1), radius=min(EYE_ROUND, h / 2) * SS, fill=colour)
+        if p["smile"] > 0.02:  # a smile pushes the bottom lids up
+            top = y1 + 8 - p["smile"] * h * 0.72
+            d.ellipse(s(cx - w * 0.85, top, cx + w * 0.85, top + 160), fill=BLACK)
+        if p["sad"] > 0.02:  # the outer corners droop
+            drop = p["sad"] * h * 0.42
+            d.polygon(s(cx - side * (w / 2 + 2), y0 - 2, cx + side * (w / 2 + 2), y0 - 2,
+                        cx + side * (w / 2 + 2), y0 + drop), fill=BLACK)
 
     return img.reduce(SS)
 
 
 class Animator:
-    """Works out the pose at each moment: eases between states, blinks, glances about, moves the mouth."""
+    """Works out the pose at each moment: eases between states, blinks, glances about, bounces with the voice."""
 
-    SPEED = dict(gx=16, gy=16, mouth=30, width=22, open_l=18, open_r=18, glow=7, zzz=6)  # others: 10
+    SPEED = dict(gx=14, gy=14, open_l=22, open_r=22, glow=7)  # others: 10
 
     def __init__(self, now, seed=None):
         self.rng = random.Random(seed)
         self.name, self.since, self.awake = "sleep", now, now
         self.pose = dict(REST, **LOOKS["sleep"])
-        self.lips, self.lips_at, self.talked = [], 0.0, -9.0
+        self.voice, self.voice_at, self.talked = [], 0.0, -9.0
         self.heard, self.level = 0.0, 0.0
         self.blink_at, self.look_at, self.look = now + 2, now + 1, (0.0, 0.0)
         self.t = now
@@ -395,15 +311,15 @@ class Animator:
         if "level" in m:
             self.heard = float(m["level"])
         if "talk" in m:
-            self.lips, self.lips_at = m["talk"] or [], float(m.get("at", now))
+            self.voice, self.voice_at = m["talk"] or [], float(m.get("at", now))
             self.awake = now
 
     def step(self, now):
         dt, self.t = min(0.2, max(0.0, now - self.t)), now
         name = self.name
-        i = int((now - self.lips_at) * LIP_FPS)
-        lip = self.lips[i] if 0 <= i < len(self.lips) else None
-        if lip:
+        i = int((now - self.voice_at) * VOICE_FPS)
+        loud = self.voice[i] / 9 if 0 <= i < len(self.voice) else None
+        if loud is not None:
             self.talked = self.awake = now
         if name in ("idle", "listen", "think") and now - self.talked < 0.5:  # short gaps between words and sentences
             name = "talk"
@@ -411,9 +327,9 @@ class Animator:
             name = "sleep"
         want = dict(REST, **LOOKS[name])
 
-        if lip:
-            want.update(mouth=lip[0] / 9, width=0.25 + 0.6 * lip[1] / 9, dots=0.0)
-            want["bob"] = -2.5 * lip[0] / 9
+        if loud is not None:  # no mouth, so the eyes bounce with each word
+            want["open_l"] = want["open_r"] = 0.84 + 0.26 * loud
+            want["bob"] = -7 * loud
         if name in ("idle", "talk"):  # glance around; mostly look at you while talking
             if now > self.look_at:
                 far = 0.9 if name == "idle" else 0.35
@@ -421,8 +337,8 @@ class Animator:
                 self.look = (0.0, 0.0) if home else (self.rng.uniform(-far, far), self.rng.uniform(-far, far) * 0.6)
                 self.look_at = now + self.rng.uniform(1.0, 3.5)
             want["gx"], want["gy"] = self.look
-        if name == "think":  # eyes drift from one top corner to the other
-            want["gx"] = 0.6 if int((now - self.since) / 1.8) % 2 == 0 else -0.6
+        if name == "think":  # the eyes drift from one top corner to the other
+            want["gx"] = 0.8 if int((now - self.since) / 1.6) % 2 == 0 else -0.8
         if name == "sleep":
             want["bob"] = 3 * math.sin(now * 1.6)
 
@@ -432,6 +348,8 @@ class Animator:
         self.level += (self.heard - self.level) * (1 - math.exp(-rise * dt))
 
         pose = dict(self.pose)
+        if name == "listen":  # grow a little with the voice Beepo hears
+            pose["size"] += 0.12 * self.level
         if name != "sleep":
             since = now - self.blink_at
             if since > 0.22:
@@ -444,7 +362,7 @@ class Animator:
         return pose
 
     def frame(self, now):
-        return draw_face(self.step(now), now % 3600, self.level)
+        return draw_face(self.step(now))
 
 
 # ---------- running it ----------
@@ -487,14 +405,14 @@ def serve():
         screen.close()
 
 
-def babble(seconds, seed=3):
-    """Made-up lip movement for the demo."""
-    r = random.Random(seed)
+def babble(seconds):
+    """Made-up talking for the demo."""
+    r = random.Random(3)
     out = []
-    while len(out) < seconds * LIP_FPS:
-        o, w = r.randint(4, 9), r.randint(0, 9)
-        out += [[o // 2, w], [o, w], [o, w], [o // 2, w]] + ([[0, 4]] * 4 if r.random() < 0.2 else [])
-    return out[:int(seconds * LIP_FPS)]
+    while len(out) < seconds * VOICE_FPS:
+        v = r.randint(4, 9)
+        out += [v // 2, v, v, v // 2] + ([0] * 4 if r.random() < 0.2 else [])
+    return out[:int(seconds * VOICE_FPS)]
 
 
 def demo(screen):
@@ -525,7 +443,7 @@ def test_card():
     for i, (name, c) in enumerate((("RED", (255, 0, 0)), ("GREEN", (0, 200, 0)), ("BLUE", (0, 0, 255)))):
         d.rectangle([14 + 98 * i, 94, 14 + 98 * i + 94, 180], fill=c)
         d.text((61 + 98 * i, 137), name, fill=(255, 255, 255), font=font, anchor="mm")
-    d.text((160, 208), "Hi, I'm Beepo!", fill=ORANGE, font=font, anchor="mm")
+    d.text((160, 208), "Hi, I'm Beepo!", fill=BLUE, font=font, anchor="mm")
     return img
 
 
