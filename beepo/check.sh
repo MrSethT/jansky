@@ -12,5 +12,6 @@ command -v ollama >/dev/null && ok "   ollama $(ollama --version 2>/dev/null | g
 [ -d $J/models/beepo/sherpa-onnx-moonshine-base-en-int8 ] && ok "   speech-to-text model" || no "   speech-to-text model"
 [ -f $J/models/beepo/kjv.db ] && ok "   Bible database" || no "   Bible database (~/beepo bible)"
 [ -f ~/.config/pipewire/pipewire.conf.d/60-beepo-echo-cancel.conf ] && ok "   echo cancelling (talk-over)" || no "   echo cancelling (talk-over: ~/beepo echo-setup)"
+[ -e /dev/spidev0.0 ] && ok "   SPI port for the screen" || no "   SPI port for the screen (sudo raspi-config nonint do_spi 0, then reboot)"
 [ -f $B/beepo_test.py ] && [ -x $P ] && echo "  6. selftest: $(VOICE=am_adam $P $B/beepo_test.py selftest 2>&1 | tail -1)"
 echo "== sound cards =="; aplay -l 2>/dev/null | grep ^card; arecord -l 2>/dev/null | grep ^card
