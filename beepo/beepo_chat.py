@@ -11,6 +11,7 @@ Voice: Kokoro on the CPU (or Piper, faster: TTS=piper), played with aplay. Sente
 
 Online brain: BRAIN=claude uses Claude (ANTHROPIC_API_KEY, ONLINE_MODEL, ONLINE_EFFORT); falls back to local.
 Talk-over: BARGE_IN=1 (needs the echo-cancel setup), BARGE_S, BARGE_VAD.
+Face: FACE=1 shows it on the 2.0" screen (beepo_face.py; set up with ~/beepo face-setup).
 Wake word: WAKE_BOOST, WAKE_THRESHOLD, WAKE_STT (1 = speech-to-text backup on). Tune live with --wake-tune.
 Voice speed: TTS (kokoro or piper), PIPER_VOICE, TTS_SPEED, FILLER (0 = no "Hmm."), DEBUG_TTS=1 shows timings.
 Settings (environment variables): LLM_URL, LLM_MODEL, VOICE, SPEAKER, SPEAKER_CARD, VOLUME, MIC, PAUSE, VAD, STT (base or tiny), CHILD, BIRTHDAY (YYYY-MM-DD; age is worked out from it), AGE.
@@ -38,6 +39,7 @@ import soundfile as sf
 from kokoro_onnx import Kokoro
 
 import beepo_drive
+import beepo_face
 import beepo_memory
 import beepo_voicematch
 
@@ -321,8 +323,10 @@ class Ears:
     def utterance(self, frames, wait_s):
         """Next thing said, as audio, or None if nobody talks within wait_s."""
         self.vad.reset()
+        FACE.state("listen")
         start, talking, heard = time.time(), False, []
         for frame in frames:
+            FACE.level(frame)
             heard.append(frame)
             self.vad.accept_waveform(frame)
             talking = talking or self.vad.is_speech_detected()
@@ -331,6 +335,7 @@ class Ears:
                 self.vad.pop()
                 if len(seg.samples) < MIN_SPEECH_S * RATE:
                     continue
+                FACE.state("think")
                 allaudio = np.concatenate(heard)
                 begin = max(0, seg.start - int(PREROLL_S * RATE))
                 return allaudio[begin:seg.start + len(seg.samples) + int(0.2 * RATE)]
@@ -837,7 +842,8 @@ class Voice:
                 rms = float(np.sqrt(np.mean(speech ** 2))) or 1.0
                 speech = speech * min(1.0, SPEECH_LEVEL / rms, 0.9 / peak)
             parts = [speech]
-            pad = np.zeros(int(0.25 * rate), dtype=np.float32)  # small USB speakers clip the edges
+            pad_s = 0.25  # small USB speakers clip the edges
+            pad = np.zeros(int(pad_s * rate), dtype=np.float32)
             with tempfile.NamedTemporaryFile(suffix=".wav") as f:
                 sf.write(f.name, np.concatenate([pad, *parts, pad]), rate, subtype="PCM_16")
                 cmd = (["pw-play", "--target", SPEAKER, f.name] if BARGE_IN
@@ -845,10 +851,12 @@ class Voice:
                 if gen == self.gen:
                     self.proc = subprocess.Popen(cmd)
                     self.starts.append(time.time())
+                    FACE.talk(speech, rate, pad_s)
                     try:
                         self.proc.wait(timeout=120)
                     except subprocess.TimeoutExpired:
                         self.proc.kill()
+                    FACE.quiet()
             for _ in range(n):
                 self.q.task_done()
 
@@ -856,6 +864,7 @@ class Voice:
 # ---------- main ----------
 
 MEMORY = None  # long-term memory (beepo_memory.Memory), unless MEMORY=0
+FACE = beepo_face.NoFace()  # the screen (beepo_face.Face), if FACE=1
 DRIVER = None  # the treads (beepo_drive.Driver), if DRIVE=1 and the motor board answers
 
 def answer(brain, voice, text, cancel=None, wait=True):
@@ -922,6 +931,7 @@ def answer(brain, voice, text, cancel=None, wait=True):
             log("  -> Ollama is too old for this model. Run: curl -fsSL https://ollama.com/install.sh | sh")
         elif "timed out" in str(e):
             log("  -> the model is too slow on this Pi. Try a smaller one in ~/.beepo.env")
+        FACE.state("oops")
         voice.say("Oops, my brain isn't working right now. Ask a grown-up to check on me.")
     if wait:
         voice.wait()
@@ -940,7 +950,9 @@ def typed(brain, voice):
         except EOFError:
             return
         if text:
+            FACE.state("think")
             answer(brain, voice, text)
+            FACE.state("idle")
 
 
 def talk_over(ears, brain, voice):
@@ -952,15 +964,18 @@ def talk_over(ears, brain, voice):
         while True:
             yield mic.frame()
 
+    FACE.state("happy")
     voice.say(f"Hi {CHILD}! I'm Beepo. Say hey Beepo to talk to me. You can talk over me any time.")
     voice.wait()
     mic.drain()
+    FACE.state("idle")
     log('Ready (talk-over on). Say "Hey Beepo".')
     while True:
         said = ears.woke(mic.frame())
         if said is None:
             continue
         log("(woke up)", said)
+        FACE.state("think" if said else "listen")
         if DRIVER and DRIVER.moving():  # "Hey Beepo" always stops the treads first
             DRIVER.stop()
             log("(stopped driving)")
@@ -981,6 +996,7 @@ def talk_over(ears, brain, voice):
                 text = ears.hear(audio)
             log(f"{CHILD}:", text or "(couldn't make it out)")
             if re.search(r"\b(bye|goodbye|good night|that's all)\b", text or "", re.I):
+                FACE.state("happy")
                 voice.say(f"Okay! Bye {CHILD}!")
                 voice.wait()
                 break
@@ -1017,6 +1033,7 @@ def talk_over(ears, brain, voice):
             else:
                 wait_s, lead_in = FOLLOW_UP_S, []
         ears.reset_wake()
+        FACE.state("idle")
         log('Ready (talk-over on). Say "Hey Beepo".')
 
 
@@ -1099,7 +1116,8 @@ def main():
     local = f"{os.environ.get('HAT_BRAIN', 'qwen3')} on the AI HAT" if LLM_URL.rstrip("/").endswith(":8000") else LLM_MODEL
     log(f"Loading (brain {ONLINE_MODEL + ' online, backup ' if BRAIN == 'claude' else ''}{local} at {LLM_URL}, ears {EARS}, voice {PIPER_VOICE if TTS == 'piper' else VOICE})...")
     max_volume()
-    global DRIVER, MEMORY
+    global DRIVER, MEMORY, FACE
+    FACE = beepo_face.connect()  # asleep until Beepo has finished loading
     if os.environ.get("MEMORY", "1") == "1":
         try:
             MEMORY = beepo_memory.Memory()
@@ -1111,6 +1129,7 @@ def main():
     voice, brain = Voice(), Brain()
     brain.warm_up()
     if "--type" in sys.argv:
+        FACE.state("idle")
         return typed(brain, voice)
     ears = Ears()
     if BARGE_IN:
@@ -1121,15 +1140,18 @@ def main():
         while True:
             yield mic.frame()
 
+    FACE.state("happy")
     voice.say(f"Hi {CHILD}! I'm Beepo. Say hey Beepo to talk to me.")
     voice.wait()
     mic.start()
+    FACE.state("idle")
     log('Ready. Say "Hey Beepo".')
     while True:
         said = ears.woke(mic.frame())
         if said is None:
             continue
         log("(woke up)", said)
+        FACE.state("think" if said else "listen")
         if DRIVER and DRIVER.moving():  # "Hey Beepo" always stops the treads first
             DRIVER.stop()
             log("(stopped driving)")
@@ -1158,6 +1180,7 @@ def main():
                 voice.say("Stopped.")
                 voice.wait()
             elif re.search(r"\b(bye|goodbye|good night|that's all|stop)\b", text, re.I):
+                FACE.state("happy")
                 voice.say(f"Okay! Bye {CHILD}!")
                 voice.wait()
                 break
@@ -1166,6 +1189,7 @@ def main():
             wait_s = FOLLOW_UP_S
         ears.reset_wake()
         mic.start()
+        FACE.state("idle")
         log('Ready. Say "Hey Beepo".')
 
 

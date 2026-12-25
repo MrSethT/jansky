@@ -13,6 +13,8 @@
 #   ~/beepo drive-setup     wheels-up test of the treads (do this first, tracks off the table!)
 #   ~/beepo drive           drive with the keyboard: w a s d, space stops, q quits
 #   ~/beepo stop-motors     stop the treads right now
+#   ~/beepo face-setup      test the screen and turn on Beepo's face (~/beepo face-off to turn it off)
+#   ~/beepo face-demo       watch every expression on the screen
 #   ~/beepo hat-setup       install the AI HAT+ 2 software and models (once)
 #   ~/beepo hat-test        check the HAT works (asks it one question)
 #   ~/beepo hat-upgrade     newer HailoRT so the HAT can run Gemma 4 E2B   (~/beepo hat-upgrade back to undo)
@@ -80,6 +82,19 @@ case "$CMD" in
               systemctl --user is-active -q beepo 2>/dev/null && systemctl --user restart beepo && echo "(restarted the background Beepo)" ;;
   drive)      exec "$PY" "$DIR/beepo_drive.py" keyboard ;;
   stop-motors) exec "$PY" "$DIR/beepo_drive.py" stop ;;
+  face-setup|face-demo)
+    for m in lgpio spidev PIL; do
+      "$PY" -c "import $m" 2>/dev/null && continue
+      [ $m = PIL ] && pkg=pil || pkg=$m
+      echo "Installing $m..."; sudo apt-get install -y -q "python3-$pkg" >/dev/null
+      "$PY" -c "import $m" || { echo "Couldn't install $m."; exit 1; }
+    done
+    pause_beepo; trap resume_beepo EXIT
+    "$PY" "$DIR/beepo_face.py" "${CMD#face-}" ;;
+  face-off)
+    touch ~/.beepo.env; sed -i '/^FACE=/d' ~/.beepo.env
+    echo "Beepo's face is off. Turn it back on with:  ~/beepo face-setup"
+    systemctl --user is-active -q beepo 2>/dev/null && systemctl --user restart beepo && echo "(restarted the background Beepo)" ;;
   hat-setup)  exec bash "$DIR/hat-setup.sh" ;;
   hat-upgrade) exec bash "$DIR/hat-upgrade.sh" "${@:2}" ;;
   hat-test)
@@ -237,5 +252,5 @@ UNIT
     echo "No Beepo log yet. Restart the background Beepo so it starts one:  ~/beepo stop; ~/beepo start"
     echo "Its status right now:"
     systemctl --user --no-pager status beepo 2>&1 | head -15 ;;
-  *)          sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *)          sed -n '2,37p' "$0" | sed 's/^# \{0,1\}//' ;;
 esac

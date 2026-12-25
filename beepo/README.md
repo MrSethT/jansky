@@ -28,6 +28,8 @@ speech-to-text models in `~/jansky-v2/models/beepo` (see `beepo-chat-setup.md` i
 | `~/beepo drive-setup` | Wheels-up test of the treads: finds which motor is which and which way is forward. Do this first. |
 | `~/beepo drive` | Drive with the keyboard (w a s d, space stops, q quits). |
 | `~/beepo stop-motors` | Stop the treads right now. |
+| `~/beepo face-setup` | Test the 2.0" screen and turn on Beepo's face. `~/beepo face-off` turns it off. |
+| `~/beepo face-demo` | Watch every expression on the screen. |
 | `~/beepo hat-setup` | Install the AI HAT+ 2 software and models (once; about 3.3 GB). |
 | `~/beepo hat-test` | Check the HAT works by asking it one question. |
 | `~/beepo hat-on` | Use the HAT for the brain (Qwen3) and ears (Whisper). `~/beepo hat-off` goes back to the CPU. |
@@ -49,6 +51,7 @@ Personality: write your own in `~/beepo_persona.txt` ({child} and {age} get fill
 ## Files
 
 - `beepo_chat.py`: wake word, listening, the brain (Ollama), the voice (Kokoro), talk-over
+- `beepo_face.py`: the animated face and the screen driver (wiring is at the top of the file)
 - `beepo_voicematch.py`: recognises "Hey Beepo" by its sound, from recorded examples
 - `beepo_bible.py`: the King James Bible on the Pi, quoted word for word
 - `beepo_test.py`: quick voice and wake word tests
